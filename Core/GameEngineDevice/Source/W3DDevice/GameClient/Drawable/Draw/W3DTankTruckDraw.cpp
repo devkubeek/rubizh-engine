@@ -35,6 +35,7 @@
 #include "Common/GlobalData.h"
 #include "Common/ThingTemplate.h"
 #include "Common/Xfer.h"
+#include "GameLogic/UAMud.h"
 #include "GameLogic/Weapon.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
@@ -101,7 +102,7 @@ void W3DTankTruckDrawModuleData::buildFieldParse(MultiIniFieldParse& p)
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
 W3DTankTruckDraw::W3DTankTruckDraw( Thing *thing, const ModuleData* moduleData ) : W3DModelDraw( thing, moduleData ),
-m_effectsInitialized(false), m_wasAirborne(false), m_isPowersliding(false), m_frontWheelRotation(0), m_rearWheelRotation(0),
+m_effectsInitialized(false), m_wasAirborne(false), m_isPowersliding(false), m_wheelRadius(0), m_frontWheelRotation(0), m_rearWheelRotation(0),
 m_frontRightTireBone(0), m_frontLeftTireBone(0), m_rearLeftTireBone(0),m_rearRightTireBone(0),
 m_prevRenderObj(nullptr)
 {
@@ -113,12 +114,6 @@ m_prevRenderObj(nullptr)
 
 	//Tank data
 	std::fill(m_treadDebrisIDs, m_treadDebrisIDs + ARRAY_SIZE(m_treadDebrisIDs), INVALID_PARTICLE_SYSTEM_ID);
-
-	for (Int i=0; i<MAX_TREADS_PER_TANK; i++)
-		m_treads[i].m_robj = nullptr;
-
-	m_treadCount=0;
-
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -127,10 +122,6 @@ W3DTankTruckDraw::~W3DTankTruckDraw()
 {
 	tossWheelEmitters();
 	tossTreadEmitters();
-
-	for (Int i=0; i<MAX_TREADS_PER_TANK; i++)
-		if (m_treads[i].m_robj)
-			REF_PTR_RELEASE(m_treads[i].m_robj);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -380,94 +371,6 @@ void W3DTankTruckDraw::setHidden(Bool h)
 	}
 }
 
-/**Update uv coordinates on each tread object to simulate movement*/
-void W3DTankTruckDraw::updateTreadPositions(Real uvDelta)
-{
-	Real offset_u;
-	TreadObjectInfo *pTread=m_treads;
-
-	for (Int i=0; i<m_treadCount; i++)
-	{
-		if (pTread->m_type == TREAD_MIDDLE)	//this tread needs to scroll backwards
-			offset_u = pTread->m_materialSettings.customUVOffset.X + uvDelta;
-		else
-		if (pTread->m_type == TREAD_LEFT)	//this tread needs to scroll forwards
-			offset_u = pTread->m_materialSettings.customUVOffset.X + uvDelta;
-		else
-		if (pTread->m_type == TREAD_RIGHT)	//this tread needs to scroll backwards
-			offset_u = pTread->m_materialSettings.customUVOffset.X - uvDelta;
-		else
-		{
-			DEBUG_CRASH(("Unhandled case in W3DTankTruckDraw::updateTreadPositions"));
-			offset_u = 0.0f;
-		}
-
-		// ensure coordinates of offset are in [0, 1] range:
-		offset_u = offset_u - WWMath::Floorf(offset_u);
-		pTread->m_materialSettings.customUVOffset.Set(offset_u,0);
-		pTread++;
-	}
-}
-
-/**Grab pointers to the sub-meshes for each tread*/
-void W3DTankTruckDraw::updateTreadObjects()
-{
-	RenderObjClass *robj=getRenderObject();
-
-	//clear all previous tread pointers
-	for (Int i=0; i<m_treadCount; i++)
-		REF_PTR_RELEASE(m_treads[i].m_robj);
-	m_treadCount = 0;
-
-	//Make sure this object has defined a speed for tread scrolling.
-	if (getW3DTankTruckDrawModuleData() && getW3DTankTruckDrawModuleData()->m_treadAnimationRate && robj)
-	{
-		for (Int i=0; i < robj->Get_Num_Sub_Objects() && m_treadCount < MAX_TREADS_PER_TANK; i++)
-		{
-			RenderObjClass *subObj=robj->Get_Sub_Object(i);
-			const char *meshName;
-			//Check if subobject name starts with "TREADS".
-			if (subObj && subObj->Class_ID() == RenderObjClass::CLASSID_MESH && subObj->Get_Name() &&
-				( (meshName=strchr(subObj->Get_Name(),'.') ) != nullptr && *(meshName++)) &&
-				_strnicmp(meshName,"TREADS", 6) == 0)
-			{
-				//check if sub-object has the correct material to do texture scrolling.
-				MaterialInfoClass *mat=subObj->Get_Material_Info();
-				if (mat)
-				{	for (Int j=0; j<mat->Vertex_Material_Count(); j++)
-					{
-						VertexMaterialClass *vmaterial=mat->Peek_Vertex_Material(j);
-						LinearOffsetTextureMapperClass *mapper=(LinearOffsetTextureMapperClass *)vmaterial->Peek_Mapper();
-						if (mapper && mapper->Mapper_ID() == TextureMapperClass::MAPPER_ID_LINEAR_OFFSET)
-						{	mapper->Set_UV_Offset_Delta(Vector2(0,0));	//disable automatic scrolling
-							subObj->Add_Ref();	//increase reference since we're storing the pointer
-							m_treads[m_treadCount].m_robj=subObj;
-							m_treads[m_treadCount].m_type = TREAD_MIDDLE;	//default type
-							subObj->Set_User_Data(&m_treads[m_treadCount].m_materialSettings);	//tell W3D about custom material settings
-							m_treads[m_treadCount].m_materialSettings.customUVOffset=Vector2(0,0);
-							//Commented out since on vehicles with wheels, it makes no sense to turn with treads.
-/*							switch (meshName[6])	//check next character after 'TREADS'
-							{
-								case 'L':
-								case 'l':	m_treads[m_treadCount].m_type = TREAD_LEFT;
-										break;
-								case 'R':
-								case 'r':	m_treads[m_treadCount].m_type = TREAD_RIGHT;
-										break;
-							}*/
-							m_treadCount++;
-						}
-					}
-					REF_PTR_RELEASE(mat);
-				}
-			}
-			REF_PTR_RELEASE(subObj);
-		}
-	}
-
-	m_prevRenderObj = robj;
-}
-
 //-------------------------------------------------------------------------------------------------
 void W3DTankTruckDraw::onRenderObjRecreated()
 {
@@ -481,7 +384,10 @@ void W3DTankTruckDraw::onRenderObjRecreated()
 	m_midRearLeftTireBone = 0;
 	m_midRearRightTireBone = 0;
 	updateBones();
-	updateTreadObjects();
+	// UA build: with a rate of 0 in the rules the tracks stand still.
+	m_prevRenderObj = getRenderObject();
+	m_tracks.collect(getW3DTankTruckDrawModuleData()->m_treadAnimationRate ? m_prevRenderObj : nullptr);
+	m_wheelRadius = UAGear_wheelRadius(m_prevRenderObj, m_rearLeftTireBone ? m_rearLeftTireBone : m_frontLeftTireBone);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -509,8 +415,7 @@ void W3DTankTruckDraw::doDrawModule(const Matrix3D* transformMtx)
 
 	if (getRenderObject()==nullptr) return;
 	if (getRenderObject() != m_prevRenderObj) {
-		updateBones();
-		updateTreadObjects();
+		onRenderObjRecreated();
 	}
 
 	// get object physics state
@@ -524,13 +429,17 @@ void W3DTankTruckDraw::doDrawModule(const Matrix3D* transformMtx)
 	const TWheelInfo *wheelInfo = getDrawable()->getWheelInfo();	// note, can return null!
 	if (wheelInfo && (m_frontLeftTireBone || m_rearLeftTireBone))
 	{
-		const Real rotationFactor = getW3DTankTruckDrawModuleData()->m_rotationSpeedMultiplier;
-		const Real powerslideRotationAddition = getW3DTankTruckDrawModuleData()->m_powerslideRotationAddition * m_isPowersliding;
-
-		m_frontWheelRotation += rotationFactor*speed;
-		m_rearWheelRotation += rotationFactor*(speed+powerslideRotationAddition);
+		// UA build: turned by the way driven and the radius of the wheel. The multiplier of the rules is only
+		// used where the model has no wheel of its own on the bone.
+		const Real way = UAGear_way(obj);
+		const Real step = m_wheelRadius > 0.0f ? UAGear_wheelStep(way, m_wheelRadius, UAMud_spins(obj))
+			: getW3DTankTruckDrawModuleData()->m_rotationSpeedMultiplier * way;
+		m_frontWheelRotation += step;
+		m_rearWheelRotation += step;
 		m_frontWheelRotation = WWMath::Normalize_Angle(m_frontWheelRotation);
 		m_rearWheelRotation = WWMath::Normalize_Angle(m_rearWheelRotation);
+		m_midFrontWheelRotation = m_frontWheelRotation;
+		m_midRearWheelRotation = m_rearWheelRotation;
 
 		Matrix3D wheelXfrm(1);
 		if (m_frontLeftTireBone)
@@ -564,6 +473,7 @@ void W3DTankTruckDraw::doDrawModule(const Matrix3D* transformMtx)
 		}
 		if (m_midFrontLeftTireBone)
 		{
+			wheelXfrm.Make_Identity();
 			wheelXfrm.Adjust_Z_Translation(wheelInfo->m_frontLeftHeightOffset);
 			wheelXfrm.Rotate_Z(wheelInfo->m_wheelAngle);
 			wheelXfrm.Rotate_Y(m_midFrontWheelRotation);
@@ -690,41 +600,7 @@ void W3DTankTruckDraw::doDrawModule(const Matrix3D* transformMtx)
 		}
 	}
 
-	//Update movement of treads
-	if (m_treadCount)
-	{
-		Real offset_u;
-		Real treadScrollSpeed=getW3DTankTruckDrawModuleData()->m_treadAnimationRate;
-		TreadObjectInfo *pTread=m_treads;
-		Real maxSpeed=obj->getAIUpdateInterface()->getCurLocomotorSpeed();
-/* Commented out because these vehicles are presumed not to turn via treads.
-		PhysicsTurningType turn=physics->getTurning();
-		//For optimization sake, we only do complex tread scrolling when tank
-		//is mostly stationary and turning
-		if ((turn=physics->getTurning()) != TURN_NONE && physics->getSpeed()/maxSpeed < getW3DTankTruckDrawModuleData()->m_treadPivotSpeedFraction)
-		{
-			if (turn == TURN_NEGATIVE)	//turning right
-				updateTreadPositions(-treadScrollSpeed);
-			else	//turning left
-				updateTreadPositions(treadScrollSpeed);
-		}
-		else*/
-		if (physics->isMotive() && physics->getVelocityMagnitude()/maxSpeed >= getW3DTankTruckDrawModuleData()->m_treadDriveSpeedFraction)
-		{
-			//do simple scrolling based only on speed when tank is moving straight at high speed.
-			//we stop scrolling when tank slows down to reduce the appearance of sliding
-			//tread scrolling speed was not directly tied into tank velocity because it looked odd
-			//under certain situations when tank moved sideways.
-			for (Int i=0; i<m_treadCount; i++)
-			{
-				offset_u = pTread->m_materialSettings.customUVOffset.X - treadScrollSpeed;
-				// ensure coordinates of offset are in [0, 1] range:
-				offset_u = offset_u - WWMath::Floorf(offset_u);
-				pTread->m_materialSettings.customUVOffset.Set(offset_u,0);
-				pTread++;
-			}
-		}
-	}
+	m_tracks.drive(obj);
 }
 
 // ------------------------------------------------------------------------------------------------

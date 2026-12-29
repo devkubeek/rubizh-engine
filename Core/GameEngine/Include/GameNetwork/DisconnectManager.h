@@ -99,6 +99,7 @@ protected:
 	void applyDisconnectVote(Int slot, UnsignedInt frame, Int castingSlot, ConnectionManager *conMgr);
 
 	UnsignedInt m_lastFrame;
+	UnsignedInt m_uaStandFrame, m_uaStandSince;		///< UA build: the frame where the battle stands, and since when
 	time_t m_lastFrameTime;
 	DisconnectStateType m_disconnectState;
 

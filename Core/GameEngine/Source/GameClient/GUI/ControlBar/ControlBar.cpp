@@ -60,6 +60,10 @@
 #include "GameLogic/Module/StealthUpdate.h"
 #include "GameLogic/Module/RebuildHoleBehavior.h"
 #include "GameLogic/ScriptEngine.h"
+#include "GameLogic/UADig.h"
+#include "GameLogic/UASpecOps.h"
+#include "GameLogic/UAGhost.h"
+#include "GameLogic/UAShop.h"
 
 #include "GameClient/AnimateWindowManager.h"
 #include "GameClient/ControlBar.h"
@@ -84,6 +88,7 @@
 #include "GameClient/GameWindowTransitions.h"
 #include "GameClient/GUICallbacks.h"
 #include "GameClient/UAHud.h"
+#include "GameClient/UAQueue.h"
 
 #include "GameNetwork/GameInfo.h"
 
@@ -867,10 +872,20 @@ const CommandButton* CommandSet::getCommandButton(Int i) const
 {
 	const CommandButton* button;
   // Check for TheGameLogic == null, cause it is in Worldbuilder, and wb gets command bar info. jba.
-	if (TheGameLogic && TheGameLogic->findControlBarOverride(m_name, i, button))
-		return button;
+	if (!TheGameLogic || !TheGameLogic->findControlBarOverride(m_name, i, button))
+		// a set keeps the button it was read with; a map.ini may have overridden that button since
+		button = m_command[i] ? static_cast<const CommandButton *>( m_command[i]->getFinalOverride() ) : nullptr;
 
-	return m_command[i];
+	// UA build: on Rubizh the shop sells this upgrade, so no building does: neither to people nor to bots
+	if (button && (button->getCommandType() == GUI_COMMAND_PLAYER_UPGRADE || button->getCommandType() == GUI_COMMAND_OBJECT_UPGRADE) && UAShop_hides(button->getUpgradeTemplate()))
+		return nullptr;
+	if (button && button->getCommandType() == GUI_COMMAND_UNIT_BUILD && (UAShop_hides(button->getThingTemplate()) || (UAGhost_is(button->getThingTemplate()) && !UAGhost_isPanel(m_name))))
+		return nullptr;
+	if (button && button->getCommandType() == GUI_COMMAND_UA_DIG && !UADig_on())
+		return nullptr;
+	if (button && (button->getCommandType() == GUI_COMMAND_UA_MINE || button->getCommandType() == GUI_COMMAND_UA_CHARGE) && !UASpecOps_on())
+		return nullptr;
+	return button;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2288,7 +2303,7 @@ void ControlBar::switchToContext( ControlBarContext context, Drawable *draw )
 			{
 				ProductionUpdateInterface *pu = obj->getProductionUpdateInterface();
 
-				if( pu && pu->firstProduction() != nullptr )
+				if( pu && (pu->firstProduction() != nullptr || UAQueue_waiting( obj ) > 0) )
 				{
 
 					m_contextParent[ CP_BUILD_QUEUE ]->winHide( FALSE );
@@ -2701,6 +2716,21 @@ void ControlBar::setPortraitByObject( Object *obj )
 		//m_rightHUDWindow->winSetEnabledImage( 0, portrait );
 		m_rightHUDWindow->winClearStatus( WIN_STATUS_IMAGE );
 		m_rightHUDCameoWindow->winSetStatus( WIN_STATUS_IMAGE );
+
+		// UA build, Rubizh map: the goods of the shop that work on it, nothing that cannot be bought there
+		UAUpgradeSign signs[UASHOP_SIGNS];
+		const Int count = UAShop_signs( obj, thing, player, signs );
+		for( Int i = 0; count >= 0 && i < MAX_RIGHT_HUD_UPGRADE_CAMEOS; ++i )
+		{
+			m_rightHUDUpgradeCameos[i]->winHide( i >= count );
+			if( i < count )
+			{
+				m_rightHUDUpgradeCameos[i]->winSetEnabledImage( 0, UAHud_sideImage( UAShop_signImage( signs[i] ), obj ) );
+				m_rightHUDUpgradeCameos[i]->winEnable( signs[i].has );
+			}
+		}
+		if( count >= 0 )
+			return;
 
 		for(Int i = 0; i < MAX_UPGRADE_CAMEO_UPGRADES; ++i)
 		{
@@ -3367,7 +3397,10 @@ void ControlBar::initSpecialPowershortcutBar( Player *player)
 			m_specialPowerShortcutButtonParents[ i ] =
 				TheWindowManager->winGetWindowFromId( m_specialPowerShortcutParent, id );
 			if (UAHud_on() && m_specialPowerShortcutButtonParents[ i ])
-				m_specialPowerShortcutButtonParents[ i ]->winSetDrawFunc( UAHud_panelDraw );
+			{
+				m_specialPowerShortcutButtonParents[ i ]->winSetDrawFunc( UAHud_shortcutDraw );
+				UAHud_shortcutPlace( m_specialPowerShortcutButtonParents[ i ], m_specialPowerShortcutButtons[ i ] );
+			}
 		}
 	}
 
@@ -3452,7 +3485,7 @@ void ControlBar::populateSpecialPowerShortcut( Player *player)
 				}
 
 				//We just need to find something that has the power.
-				Object *obj = ThePlayerList->getLocalPlayer()->findMostReadyShortcutSpecialPowerOfType( commandButton->getSpecialPowerTemplate()->getSpecialPowerType() );
+				Object *obj = ThePlayerList->getLocalPlayer()->findMostReadyShortcutSpecialPowerOfType( commandButton->getSpecialPowerTemplate()->getSpecialPowerType(), commandButton->getSpecialPowerTemplate() );
 				if( !obj )
 				{
 					continue;
@@ -3670,6 +3703,8 @@ void ControlBar::updateSpecialPowerShortcut()
 	   !ThePlayerList || !ThePlayerList->getLocalPlayer())
 		return;
 
+	UAHud_shortcutColumn( m_specialPowerShortcutParent, m_specialPowerShortcutButtonParents[ 0 ] );
+
 	const Bool hasValidShortcutButton = canShowSpecialPowerShortcut();
 
 	if( hasValidShortcutButton &&
@@ -3729,7 +3764,7 @@ void ControlBar::updateSpecialPowerShortcut()
 		Object *obj = nullptr;
 		if( spTemplate )
 		{
-			obj = ThePlayerList->getLocalPlayer()->findMostReadyShortcutSpecialPowerOfType( command->getSpecialPowerTemplate()->getSpecialPowerType() );
+			obj = ThePlayerList->getLocalPlayer()->findMostReadyShortcutSpecialPowerOfType( command->getSpecialPowerTemplate()->getSpecialPowerType(), command->getSpecialPowerTemplate() );
 			availability = getCommandAvailability( command, obj, win );
 		}
 		else if( command->getCommandType() == GUI_COMMAND_SELECT_ALL_UNITS_OF_TYPE )
@@ -3823,7 +3858,7 @@ void ControlBar::drawSpecialPowerShortcutMultiplierText()
 			Int numReady = 0;
 			if( spTemplate )
 			{
-				numReady = ThePlayerList->getLocalPlayer()->countReadyShortcutSpecialPowersOfType( spTemplate->getSpecialPowerType() );
+				numReady = ThePlayerList->getLocalPlayer()->countReadyShortcutSpecialPowersOfType( spTemplate->getSpecialPowerType(), spTemplate );
 			}
 			if( numReady > 1 ) // Lorenzen changed... Displaying a "1" is superfluous
 			{

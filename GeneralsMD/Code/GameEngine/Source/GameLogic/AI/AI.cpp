@@ -34,6 +34,7 @@
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
 #include "Common/ThingTemplate.h"
+#include "Common/Upgrade.h"
 #include "Common/Xfer.h"
 #include "Common/XferCRC.h"
 
@@ -635,6 +636,16 @@ Object *AI::findClosestEnemy( const Object *me, Real range, UnsignedInt qualifie
 	// (optional) only stuff clear of fog
 	PartitionFilterFreeOfFog filterFogged(me->getControllingPlayer()->getPlayerIndex());
 
+	struct FilterHidden : public PartitionFilter
+	{
+		const Object *m_me;
+		FilterHidden(const Object *me) : m_me(me) {}
+		virtual Bool allow(Object *other) override { return !UASight_hides(m_me, other); }
+#if defined(RTS_DEBUG)
+		virtual const char* debugGetName() override { return "FilterHidden"; }
+#endif
+	} filterHidden(me);
+
 	PartitionFilter *filters[16];
 	Int numFilters = 0;
 
@@ -668,6 +679,10 @@ Object *AI::findClosestEnemy( const Object *me, Real range, UnsignedInt qualifie
 	if (qualifiers & UNFOGGED)
 		filters[numFilters++] = &filterFogged;
 
+	// UA build: bots and waves do not see through the woods either
+	if (UASight_isBlocked(me))
+		filters[numFilters++] = &filterHidden;
+
 	if (qualifiers & IGNORE_INSIGNIFICANT_BUILDINGS)
 		filters[numFilters++] = &filterInsignificant;
 
@@ -679,6 +694,28 @@ Object *AI::findClosestEnemy( const Object *me, Real range, UnsignedInt qualifie
 	}
 
 	filters[numFilters] = nullptr;
+
+	// UA build: the Ukrainian FPV operator looks for soldiers first, for machines only with the charge against armour, never for a building.
+	// What the player orders is another matter.
+	if (me->getTemplate()->getName() == "UA_FpvPilot" && numFilters + 1 < (Int)ARRAY_SIZE(filters))
+	{
+		struct FilterPrey : public PartitionFilter
+		{
+			Bool m_men = TRUE;
+			virtual Bool allow(Object *other) override { return m_men ? other->isKindOf(KINDOF_INFANTRY) : !other->isKindOf(KINDOF_STRUCTURE); }
+#if defined(RTS_DEBUG)
+			virtual const char* debugGetName() override { return "FilterPrey"; }
+#endif
+		} filterPrey;
+		filters[numFilters++] = &filterPrey;
+		filters[numFilters] = nullptr;
+		Object *prey = ThePartitionManager->getClosestObject( me, range, FROM_BOUNDINGSPHERE_2D, filters );
+		const UpgradeTemplate *charge = TheUpgradeCenter->findUpgrade("Work_UkFpvCharge");
+		if (prey || !charge || !me->getControllingPlayer()->hasUpgradeComplete(charge))
+			return prey;
+		filterPrey.m_men = FALSE;
+		return ThePartitionManager->getClosestObject( me, range, FROM_BOUNDINGSPHERE_2D, filters );
+	}
 
 	if (info == nullptr || info == TheScriptEngine->getDefaultAttackInfo())
 	{

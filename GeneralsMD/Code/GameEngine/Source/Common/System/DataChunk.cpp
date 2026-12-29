@@ -33,6 +33,7 @@
 #include "Common/DataChunk.h"
 #include "Common/file.h"
 #include "Common/FileSystem.h"
+#include "GameLogic/UASandbox.h"
 
 // If verbose, lots of debug logging.
 #define not_VERBOSE
@@ -86,6 +87,7 @@ Bool CachedFileInputStream::open(AsciiString path)
 			delete[] uncompBuffer;
 		}
 	}
+	UASandbox_replaceMap(path, m_buffer, m_size);		// UA build: the ground of a sandbox may be made from a number
 	//if (m_size >= 4)
 	//{
 	//	DEBUG_LOG(("File starts as '%c%c%c%c'", m_buffer[0], m_buffer[1],

@@ -59,6 +59,7 @@
 #include "Lib/BaseType.h"
 #include "Common/GameType.h"
 #include "Common/AsciiString.h"
+#include <vector>
 
 //-----------------------------------------------------------------------------
 //           Forward References
@@ -96,6 +97,7 @@ struct TRoadSegInfo
 	Real uOffset;
 	Real vOffset;
 	Real scale;
+	Real uaLength;	///< UA build: a straight piece of a chain shows this much of the picture from end to end, 0 = by the distance
 };
 
 // The individual data for a road segment.
@@ -124,6 +126,7 @@ public:
 	Real			m_widthInTexture; ///< Width of the road in the texture.
 	Int				m_uniqueID;			///< Road type.
 	Bool			m_visible;
+	Real			m_uaStart = 0.0f;	///< UA build: length of the road before this piece
 protected:
 	Int										m_numVertex;
 	VertexFormatXYZDUV1*	m_vb;
@@ -205,8 +208,13 @@ public:
 																	Int minX, Int maxX, Int minY, Int maxY, RefRenderObjListIterator *pDynamicLightsIterator);
 	/// Sets the map pointer.
 	void setMap(WorldHeightMap *pMap);
+	/// UA build: the roads round another place, for a second view of the world: buffers of their own; no radius frees them
+	void uaPatch(Real x, Real y, Real radius);
+	void uaDrawPatch();
 	/// Updates the diffuse lighting in the buffers.
 	void updateLighting();
+	/// UA build: the picture of the road runs on from piece to piece
+	void uaRunOn();
 	/// Notifies that the camera moved.
 	void updateCenter();
 
@@ -231,6 +239,8 @@ protected:
 	Int			m_curNumRoadVertices; ///<Number of vertices used in current road type.
 	Int			m_curNumRoadIndices;	///<Number of indices used in current road type;
 
+	struct UAPatch { Int type; DX8VertexBufferClass *vertices; DX8IndexBufferClass *indices; Int vertexCount, indexCount; };
+	std::vector<UAPatch> m_uaPatch;		///< in the order of drawing
 	Bool m_updateBuffers; ///< If true, update the vertex buffers.
 	Bool m_lightChanged = false;	///< UA build: the colours of the vertices are new
 

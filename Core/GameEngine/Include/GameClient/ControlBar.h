@@ -217,6 +217,9 @@ enum GUICommandType CPP_11(: Int)
 	GUI_COMMAND_SPECIAL_POWER_CONSTRUCT_FROM_SHORTCUT, ///< do a shortcut special power using the construct building interface
 
 	GUI_COMMAND_SELECT_ALL_UNITS_OF_TYPE,
+	GUI_COMMAND_UA_DIG,														///< UA build: the selected infantry digs in, see UADig.h
+	GUI_COMMAND_UA_MINE,													///< UA build: the selected sappers lay a mine, see UASpecOps.h
+	GUI_COMMAND_UA_CHARGE,												///< UA build: a selected sapper blows up the crossing beside him
 
 	// add more commands here, don't forget to update the string command list below too ...
 
@@ -271,6 +274,9 @@ static const char *const TheGuiCommandNames[] =
 	"SPECIAL_POWER_CONSTRUCT",
 	"SPECIAL_POWER_CONSTRUCT_FROM_SHORTCUT",
 	"SELECT_ALL_UNITS_OF_TYPE",
+	"UA_DIG",
+	"UA_MINE",
+	"UA_CHARGE",
 
 	nullptr
 };
@@ -438,6 +444,7 @@ public:
 	CommandSet* friend_getNext() { return m_next; }
 	const FieldParse* friend_getFieldParse() const { return m_commandSetFieldParseTable; }
 	void friend_addToList(CommandSet** listHead);
+	void uaSetCommandButton(Int i, const CommandButton *button) { m_command[i] = button; }	///< UA build: a panel made in code
 
 private:
 
@@ -701,6 +708,9 @@ public:
 	const CommandButton *findCommandButton( const AsciiString& name );
 
 	/// find existing command set
+	CommandSet *uaNewCommandSet( const AsciiString& name ) { return newCommandSet( name ); }	///< UA build: a panel made in code
+	Bool uaHintArea( IRegion2D *area ) const;								///< UA build: where the hint of a button lies now, FALSE without one
+	Bool uaUpgradeShown( Int i ) const;	///< UA build: the row under the portrait
 	const CommandSet *findCommandSet( const AsciiString& name );
 
 	void showPurchaseScience();
@@ -847,6 +857,7 @@ protected:
 	static void populateButtonProc( Object *obj, void *userData );
 	void populatePurchaseScience(Player* player);
 	void populateCommand( Object *obj );
+	void uaPackCommands();																///< UA build: no holes between what a panel builds or improves
 	void populateMultiSelect();
 	void populateBuildQueue( Object *producer );
 	void populateStructureInventory( Object *building );

@@ -29,6 +29,7 @@
 #pragma once
 
 void PopulateInGameDiplomacyPopup();
+Bool UADiplomacy_isShown();			///< the table of the players lies on the picture
 void UpdateDiplomacyBriefingText(AsciiString newText, Bool clear);
 
 typedef std::list<AsciiString> BriefingList;

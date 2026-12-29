@@ -29,6 +29,10 @@
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#include "GameClient/UACamera.h"
+#include "GameClient/UASupplySign.h"
+#include "GameLogic/UASandbox.h"
+
 #include <stdio.h>
 
 #define DEFINE_SHADOW_NAMES
@@ -53,6 +57,11 @@
 #include "Common/SpecialPower.h"
 
 #include "GameClient/Anim2D.h"
+#include "GameLogic/UAExp.h"
+#include "GameLogic/UAArmies.h"
+#include "GameClient/UAOrders.h"
+#include "GameClient/UAStyle.h"
+#include "GameClient/UALang.h"
 #include "GameClient/ControlBar.h"
 #include "GameClient/DisplayStringManager.h"
 #include "GameClient/Diplomacy.h"
@@ -65,7 +74,13 @@
 #include "GameClient/GameWindowGlobal.h"
 #include "GameClient/GameWindowID.h"
 #include "GameClient/GUICallbacks.h"
+#include "Common/UASpike.h"
 #include "GameClient/InGameUI.h"
+#include "GameClient/UASettings.h"
+#include "GameClient/UATalk.h"
+#include "GameClient/UACounter.h"
+#include "GameClient/UAPlaces.h"
+#include "GameClient/UATip.h"
 #include "GameClient/Image.h"
 #include "GameClient/VideoPlayer.h"
 #include "GameClient/Mouse.h"
@@ -79,14 +94,25 @@
 #include "GameClient/SelectionXlat.h"
 #include "GameClient/Shadow.h"
 #include "GameClient/GlobalLanguage.h"
+#include "GameClient/UAAnnounce.h"
+#include "GameClient/UAGuide.h"
 #include "GameClient/UAFeed.h"
+#include "GameClient/UABorders.h"
 #include "GameClient/UAHud.h"
+#include "GameClient/UASelfTest.h"
+#include "GameClient/UAMoney.h"
+#include "GameClient/UAHits.h"
+#include "GameClient/UAKills.h"
+#include "GameClient/UAReplayBar.h"
 #include "GameClient/UAHudLayout.h"
+#include "GameClient/UAScenes.h"
+#include "GameClient/UAMusic.h"
 #include "GameClient/UAWeather.h"
 
 #include "GameLogic/AIGuard.h"
 #include "GameLogic/Weapon.h"
 #include "GameLogic/Object.h"
+#include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/ScriptEngine.h"
@@ -101,6 +127,7 @@
 
 #include "GameNetwork/GameInfo.h"
 #include "GameNetwork/NetworkInterface.h"
+#include "GameNetwork/UADirect.h"
 
 #include "Common/UnitTimings.h" //Contains the DO_UNIT_TIMINGS define jba.
 
@@ -153,7 +180,7 @@ static UnicodeString formatIncomeValue(UnsignedInt cashPerMin)
 //-------------------------------------------------------------------------------------------------
 namespace
 {
-	enum { UA_TXT_CLOCK, UA_TXT_NEXT, UA_TXT_SCORE_W, UA_TXT_SCORE_E, UA_TXT_ROAD0, UA_TXT_ROAD1, UA_TXT_ROAD2,
+	enum { UA_TXT_CLOCK, UA_TXT_NEXT, UA_TXT_SCORE_W, UA_TXT_SCORE_E, UA_TXT_FRONT_W, UA_TXT_FRONT_E, UA_TXT_ROAD0, UA_TXT_ROAD1, UA_TXT_ROAD2,
 		UA_TXT_PLAYER0, UA_TXT_ARMY0 = UA_TXT_PLAYER0 + 8, UA_TXT_PAUSE_TITLE = UA_TXT_ARMY0 + 8, UA_TXT_PAUSE_SUB, UA_TXT_COUNT };
 	DisplayString *s_uaText[UA_TXT_COUNT] = {};
 	GameFont *s_uaFontBig = nullptr, *s_uaFontMid = nullptr, *s_uaFontSmall = nullptr;
@@ -219,22 +246,39 @@ namespace
 	}
 }
 
-// UA build: once per game, a reminder of the team controls
+// UA build: a reminder of the team controls, for newcomers only and one line at a time
 static void UAControlsHint_update()
 {
 	static UnsignedInt s_last = 0;
-	static Bool s_shown = FALSE;
-	if (!TheGameLogic || !TheInGameUI || TheGameLogic->isInShellGame())
+	static Int s_told = 0;
+	if (!TheGameLogic || !TheInGameUI || TheGameLogic->isInShellGame() || TheGameLogic->isInReplayGame())
 		return;
 	const UnsignedInt frame = TheGameLogic->getFrame();
 	if (frame < s_last)
-		s_shown = FALSE;   // a new game started
+		s_told = 0;   // a new game started
 	s_last = frame;
-	if (!s_shown && frame >= 8 * LOGICFRAMES_PER_SECOND)
+	const UnsignedInt WHEN[] = { 8, 60, 120 };		// seconds
+	if (UASandbox_on() || s_told >= (Int)ARRAY_SIZE(WHEN) || frame < WHEN[s_told] * LOGICFRAMES_PER_SECOND)
+		return;
+	const Int line = s_told++;
+	if (line == 0 && UATalk_takesPart() && UASettings_actionKey(UAACTION_TALK) != KEY_NONE)		// for everybody, it is nowhere to be seen
 	{
-		s_shown = TRUE;
-		TheInGameUI->message(UnicodeString(L"Ctrl + \u0442\u044f\u0433\u043d\u0443\u0442\u0438 \u043f\u043e \u043c\u0456\u043d\u0456-\u043a\u0430\u0440\u0442\u0456 \u2014 \u043c\u0430\u043b\u044e\u0432\u0430\u0442\u0438 \u00b7 Alt + \u043a\u043b\u0456\u043a \u2014 \u043f\u043e\u0437\u043d\u0430\u0447\u043a\u0430 \u0434\u043b\u044f \u043a\u043e\u043c\u0430\u043d\u0434\u0438 \u00b7 F9 \u2014 \u043f\u0430\u0443\u0437\u0430"));
+		UnicodeString t;
+		t.format(UA_T(L"\u0413\u043e\u0432\u043e\u0440\u0438\u0442\u0438 \u0437 \u0434\u0440\u0443\u0437\u044f\u043c\u0438: \u0443\u0442\u0440\u0438\u043c\u0443\u0439 \u00ab%ls\u00bb", L"Speak to your friends: hold \"%ls\""), UASettings_groupKeyName(UASettings_actionKey(UAACTION_TALK), FALSE).str());
+		TheInGameUI->message(t);
 	}
+	if (!UACounter_isNewcomer())
+		return;
+	if (line == 0 && UAWeather_active())
+	{
+		UnicodeString t;
+		t.format(UA_T(L"\u0421\u0438\u0433\u043d\u0430\u043b \u0434\u0440\u0443\u0437\u044f\u043c: \u0443\u0442\u0440\u0438\u043c\u0443\u0439 \u00ab%ls\u00bb \u00b7 \u041a\u0430\u0440\u0442\u0443 \u0442\u044f\u0433\u043d\u0435 \u043d\u0430\u0442\u0438\u0441\u043d\u0443\u0442\u0435 \u043a\u043e\u043b\u0456\u0449\u0430\u0442\u043a\u043e \u043c\u0438\u0448\u0456 \u00b7 Enter \u2014 \u0447\u0430\u0442", L"Signal to friends: hold \"%ls\" \u00b7 Drag the map with the mouse wheel pressed \u00b7 Enter \u2014 chat"), UASettings_signalKeyName(UASettings_signalKey()).str());
+		TheInGameUI->message(t);
+	}
+	else if (line == 1 && UAWeather_active())
+		TheInGameUI->message(UnicodeString(UA_T(L"\u0423\u0442\u0440\u0438\u043c\u0443\u0439 Alt \u2014 \u0434\u0430\u043b\u044c\u043d\u0456\u0441\u0442\u044c \u043e\u043a\u043e\u043f\u0456\u0432", L"Hold Alt \u2014 reach of the trenches")));
+	else if (line == 2)
+		TheInGameUI->message(UnicodeString(UA_T(L"Ctrl + \u0442\u044f\u0433\u043d\u0443\u0442\u0438 \u043f\u043e \u043c\u0456\u043d\u0456-\u043a\u0430\u0440\u0442\u0456 \u2014 \u043c\u0430\u043b\u044e\u0432\u0430\u0442\u0438 \u00b7 Alt + \u043a\u043b\u0456\u043a \u2014 \u043f\u043e\u0437\u043d\u0430\u0447\u043a\u0430 \u0434\u043b\u044f \u043a\u043e\u043c\u0430\u043d\u0434\u0438 \u00b7 F9 \u2014 \u043f\u0430\u0443\u0437\u0430", L"Ctrl + drag on the minimap \u2014 draw \u00b7 Alt + click \u2014 mark for the team \u00b7 F9 \u2014 pause")));
 }
 
 // UA build: pause banner in the middle of the screen (F9), for every map and game type
@@ -261,6 +305,125 @@ static void UAPauseBanner_draw()
 	uaDrawCentered(t, cx, cy - h / 2 + S(10), GameMakeColor(242, 181, 58, 255));
 	if (!sub.isEmpty())
 		uaDrawCentered(uaText(UA_TXT_PAUSE_SUB, fSub, sub), cx, cy - h / 2 + S(48), GameMakeColor(232, 230, 220, 255));
+}
+
+// UA build: the front at a glance, right under the top bar: three lanes, on each the three trenches of the West and of the East in
+// the colour of who holds them, an empty frame where one has fallen. A trench of ours under fire blinks. Reads the state only
+static void uaFrontStrip_draw( Int cx, Real k )
+{
+	// the lanes of the East are counted from its own base, so its upper lane is the lower one of the West
+	const struct { const wchar_t *name; Int west, east; } LANES[3] =
+	{
+		{ UA_T(L"\u0412\u0435\u0440\u0445", L"Top"), 1, 2 }, { UA_T(L"\u0426\u0435\u043d\u0442\u0440", L"Centre"), 0, 0 }, { UA_T(L"\u041d\u0438\u0437", L"Bottom"), 2, 1 },
+	};
+	static struct { Real health; UnsignedInt hitAt; } s_seen[3][6];
+	const Color colour[3] = { GameMakeColor(120, 124, 110, 255), GameMakeColor(78, 138, 240, 255), GameMakeColor(222, 74, 56, 255) };
+		const Color west = GameMakeColor(169, 201, 255, 255), east = GameMakeColor(255, 179, 156, 255), plain = GameMakeColor(238, 236, 226, 255);
+	const Int own = ThePlayerList ? UAHud_side(ThePlayerList->getLocalPlayer()) : 0;
+	const UnsignedInt now = TheGameLogic->getFrame();
+	const UnsignedInt ms = timeGetTime();
+	auto P = [k](Real v) { return (Int)(v * k + 0.5f); };
+	auto F = [](Real px) { const Int size = (Int)(0.75f * UAHud_letters(px) + 0.5f); return TheWindowManager->winFindFont("UAInter", size < 8 ? 8 : size, FALSE); };
+	auto H = [](Real px) { const Int size = (Int)(0.75f * UAHud_letters(px) + 0.5f); return TheWindowManager->winFindFont("UAOswald", size < 8 ? 8 : size, FALSE); };
+
+	// it lies on the metal of the bar, under the clock
+	IRegion2D strip;
+	UAHud_topRect(UAR_Lanes, &strip);
+	const Int y0 = strip.lo.y;
+	Int tw, th;
+	const Color shade = GameMakeColor(0, 0, 0, 220);
+	DisplayString *name = uaText(UA_TXT_FRONT_W, H(23.0f), UnicodeString(UA_T(L"\u0417\u0410\u0425\u0406\u0414", L"WEST")));
+	name->getSize(&tw, &th);
+	name->draw(strip.lo.x + P(20.0f), y0 + P(21.0f) - th / 2, west, shade);
+	name = uaText(UA_TXT_FRONT_E, H(23.0f), UnicodeString(UA_T(L"\u0421\u0425\u0406\u0414", L"EAST")));
+	name->getSize(&tw, &th);
+	name->draw(strip.hi.x - P(20.0f) - tw, y0 + P(21.0f) - th / 2, east, shade);
+
+	const Int bw = P(18.0f), bh = P(14.0f), step = P(22.0f), half = P(4.0f), by = y0 + P(23.0f);
+	for (Int lane = 0; lane < 3; ++lane)
+	{
+		const Int mid = cx + (Int)((lane - 1) * 162.0f * k);
+		name = uaText(UA_TXT_ROAD0 + lane, F(15.0f), UnicodeString(LANES[lane].name));
+		name->getSize(&tw, &th);
+		name->draw(mid - tw / 2, y0 + P(10.0f) - th / 2, plain, shade);
+		TheDisplay->drawFillRect(mid - max(1, P(1.0f)), by - P(3.0f), max(2, P(2.0f)), bh + P(6.0f), GameMakeColor(242, 181, 58, 255));
+		for (Int i = 0; i < 6; ++i)
+		{
+			// from the base of the West to the base of the East: its trenches are counted outwards, those of the East inwards
+			const Bool isEast = i >= 3;
+			AsciiString unit;
+			unit.format("Rz%cL%d%d", isEast ? 'E' : 'W', isEast ? LANES[lane].east : LANES[lane].west, isEast ? 5 - i : i);
+			const Object *fort = TheScriptEngine->getUnitNamed(unit);
+			if (fort && fort->isEffectivelyDead())
+				fort = nullptr;
+			const Int x = isEast ? mid + half + (i - 3) * step : mid - half - (3 - i) * step + (step - bw);
+			if (!fort)
+			{
+				TheDisplay->drawFillRect(x, by, bw, bh, GameMakeColor(14, 16, 15, 255));
+				TheDisplay->drawOpenRect(x, by, bw, bh, 1.0f, GameMakeColor(120, 124, 110, 255));
+				s_seen[lane][i].health = 0.0f;
+				continue;
+			}
+			const Int side = UAHud_sideOfObject(fort);
+			const Real health = fort->getBodyModule() ? fort->getBodyModule()->getHealth() : 0.0f;
+			if (health < s_seen[lane][i].health)
+				s_seen[lane][i].hitAt = now;
+			s_seen[lane][i].health = health;
+			TheDisplay->drawFillRect(x - 1, by - 1, bw + 2, bh + 2, GameMakeColor(12, 14, 13, 255));
+			TheDisplay->drawFillRect(x, by, bw, bh, colour[side]);
+			TheDisplay->drawFillRect(x, by, bw, max(1, bh / 4), GameMakeColor(255, 255, 255, 46));
+			const UnsignedInt since = now - s_seen[lane][i].hitAt;
+			if (side == own && s_seen[lane][i].hitAt && since < 3 * LOGICFRAMES_PER_SECOND)
+			{
+				const Real wave = 0.5f + 0.5f * sinf((ms % 700) / 700.0f * 2.0f * PI);
+				TheDisplay->drawFillRect(x, by, bw, bh, GameMakeColor(255, 226, 150, (Int)(210 * wave)));
+			}
+		}
+	}
+}
+
+/// beside the time: left the weather of now; right, in its last minute, what comes instead of it. The words are under the mouse. The clock
+/// is the same for both sides, so nobody gets ahead
+static void uaWeather_draw( const IRegion2D& r, Real k, const UnicodeString& wave )
+{
+	static const char *const SIGNS[UASIGN_COUNT] = { "UA_HSkySun", "UA_HSkyMoon", "UA_HSkyDusk", "UA_HSkyCloud", "UA_HSkyRain", "UA_HSkyStorm", "UA_HSkyMist" };
+	enum { SOON = 60 };
+	Int next = 0, left = 0;
+	const Int sign = UAWeather_sign(&next, &left);
+	if (sign < 0 || !TheMappedImageCollection)
+		return;
+	const Int half = (Int)(17 * k + 0.5f), y = r.lo.y + (Int)((r.hi.y - r.lo.y) * 0.34f), in = (Int)(14 * k + 0.5f);	// the picture has a clear edge of 5 round a sign of 24
+	auto put = [&](Int what, Int x, Int alpha)
+	{
+		if (const Image *image = TheMappedImageCollection->findImageByName(SIGNS[what]))
+			TheDisplay->drawImage(image, x - half, y - half, x + half, y + half, GameMakeColor(255, 255, 255, alpha));
+	};
+	put(sign, r.lo.x + in, 255);
+	if (left <= SOON && next != sign)
+		put(next, r.hi.x - in, 150 + (Int)(105 * sinf(timeGetTime() % 2000 / 2000.0f * 2.0f * PI)));
+	UnicodeString hint = UAWeather_words();
+	hint.concat(L"\n");
+	hint.concat(wave);
+	UAHud_hint(r, hint);
+}
+
+/// the flag of a player's army in the box, faint once the player is out; without our flags the badge of the mod (UA_Army_<PlayerTemplate>)
+static Bool uaArmySign( const Player *p, const IRegion2D& box, Bool out )
+{
+	if (!p->getPlayerTemplate())
+		return FALSE;
+	const AsciiString army = p->getPlayerTemplate()->getName();
+	const Color color = GameMakeColor(255, 255, 255, out ? 110 : 255);
+	if (uakit::flagIn(army, box, color))
+		return TRUE;
+	AsciiString key;
+	key.format("UA_Army_%s", army.str());
+	const Image *badge = TheMappedImageCollection ? TheMappedImageCollection->findImageByName(key) : nullptr;
+	if (!badge)
+		return FALSE;
+	const Int side = box.hi.y - box.lo.y, x = (box.lo.x + box.hi.x - side) / 2;
+	TheDisplay->drawImage(badge, x, box.lo.y, x + side, box.hi.y, color);
+	return TRUE;
 }
 
 static Bool UARubizhBar_draw()
@@ -302,8 +465,8 @@ static Bool UARubizhBar_draw()
 	// our own interface: the same numbers on a metal plate with glass windows
 	if (nw <= 3 && ne <= 3 && UAHud_topBar(cx))
 	{
-		const Real k = UAHud_scale();
-		auto F = [k](Real px, Bool bold) { const Int size = (Int)(px * 0.935f * k + 0.5f); return TheWindowManager->winFindFont("Arial", size < 7 ? 7 : size, bold); };
+		const Real k = UAHud_barScale();
+		auto F = [](Real px, Bool big) { const Int size = (Int)(0.75f * UAHud_letters(px) + 0.5f); return TheWindowManager->winFindFont(big ? "UAOswald" : "UAInterBold", size < 8 ? 8 : size, FALSE); };
 		auto line = [](DisplayString *d, const IRegion2D &r, Real at, Color c)
 		{
 			Int w, h;
@@ -318,15 +481,18 @@ static Bool UARubizhBar_draw()
 			sky.lo.x += in; sky.lo.y += in; sky.hi.x -= in; sky.hi.y -= in;
 			UAWeather_drawSky(sky);
 		}
-		line(uaText(UA_TXT_CLOCK, F(23, TRUE), uaClockText(clock)), r, 0.38f, GameMakeColor(255, 196, 84, 255));
-		UnicodeString wave; wave.format(L"\u0445\u0432\u0438\u043b\u044f \u0447\u0435\u0440\u0435\u0437 %ls", uaClockText(uaCounter("RzA5Next")).str());
-		line(uaText(UA_TXT_NEXT, F(10, TRUE), wave), r, 0.80f, light);
+		line(uaText(UA_TXT_CLOCK, F(30, TRUE), uaClockText(clock)), r, 0.34f, GameMakeColor(255, 196, 84, 255));
+		const UnicodeString toWave = uaClockText(uaCounter("RzA5Next"));
+		UnicodeString wave; wave.format(UA_T(L"\u0445\u0432\u0438\u043b\u044f %ls", L"wave %ls"), toWave.str());
+		line(uaText(UA_TXT_NEXT, F(13, FALSE), wave), r, 0.80f, light);
+		wave.format(UA_T(L"\u041d\u0430\u0441\u0442\u0443\u043f\u043d\u0430 \u0445\u0432\u0438\u043b\u044f \u0432\u0456\u0439\u0441\u044c\u043a \u0447\u0435\u0440\u0435\u0437 %ls", L"Next wave of troops in %ls"), toWave.str());
+		uaWeather_draw(r, k, wave);
 		UnicodeString score; score.format(L"%d", uaCounter("RzA4ScoreW"));
 		UAHud_topRect(UAR_ScoreW, &r);
-		line(uaText(UA_TXT_SCORE_W, F(20, TRUE), score), r, 0.5f, westC);
+		line(uaText(UA_TXT_SCORE_W, F(29, TRUE), score), r, 0.5f, westC);
 		score.format(L"%d", uaCounter("RzA3ScoreE"));
 		UAHud_topRect(UAR_ScoreE, &r);
-		line(uaText(UA_TXT_SCORE_E, F(20, TRUE), score), r, 0.5f, eastC);
+		line(uaText(UA_TXT_SCORE_E, F(29, TRUE), score), r, 0.5f, eastC);
 		for (Int side = 0; side < 2; ++side)
 		{
 			for (Int i = 0; i < (side == 0 ? nw : ne); ++i)
@@ -335,22 +501,11 @@ static Bool UARubizhBar_draw()
 				const Int slot = (side == 0 ? 0 : 4) + i;
 				const Bool out = TheVictoryConditions && TheVictoryConditions->hasSinglePlayerBeenDefeated(p);
 				UAHud_topRect(side == 0 ? UAR_West[i] : UAR_East[i], &r);
-				const Int w = r.hi.x - r.lo.x, h = r.hi.y - r.lo.y, strip = max(2, (Int)(3 * k)), pad = max(2, (Int)(3 * k));
+				const Int w = r.hi.x - r.lo.x, h = r.hi.y - r.lo.y, strip = max(2, (Int)(3 * k)), pad = max(2, (Int)(4 * k));
 				TheDisplay->drawFillRect(r.lo.x + pad, r.hi.y - pad - strip, w - 2 * pad, strip, out ? dim : (Color)UADraw_playerColor(p));
-				const Image *badge = nullptr;
-				if (p->getPlayerTemplate())
-				{
-					AsciiString key; key.format("UA_Army_%s", p->getPlayerTemplate()->getName().str());
-					badge = TheMappedImageCollection ? TheMappedImageCollection->findImageByName(key) : nullptr;
-				}
-				if (badge)
-				{
-					const Int bs = h * 46 / 100;
-					TheDisplay->drawImage(badge, r.lo.x + (w - bs) / 2, r.lo.y + pad, r.lo.x + (w + bs) / 2, r.lo.y + pad + bs,
-																out ? GameMakeColor(255, 255, 255, 110) : GameMakeColor(255, 255, 255, 255));
-				}
-				else if (p->getPlayerTemplate())
-					line(uaFitText(UA_TXT_ARMY0 + slot, F(11, FALSE), p->getPlayerTemplate()->getDisplayName(), w - 4 * pad), r, 0.28f, dim);
+				const IRegion2D sign = { { r.lo.x + pad, r.lo.y + pad }, { r.hi.x - pad, r.lo.y + pad + h * 44 / 100 } };
+				if (p->getPlayerTemplate() && !uaArmySign(p, sign, out))
+					line(uaFitText(UA_TXT_ARMY0 + slot, F(13, FALSE), UAArmies_name(p->getPlayerTemplate()), w - 4 * pad), r, 0.28f, dim);
 				// "Medium army" of a bot is too long for the window: the first word is enough, the rest is under the mouse
 				const Bool bot = p->getPlayerType() == PLAYER_COMPUTER;
 				const UnicodeString full = p->getPlayerDisplayName();
@@ -358,37 +513,19 @@ static Bool UARubizhBar_draw()
 				if (bot)
 				{
 					Int n = 0;
-					while (full.str()[n] && full.str()[n] != L' ')
+					while (full.str()[n] && full.str()[n] != L' ' && full.str()[n] != L',')		// «Отаман, Іран»: the flag tells the army
 						++n;
 					name.format(L"%.*ls", n, full.str());
 				}
-				line(uaFitText(UA_TXT_PLAYER0 + slot, F(11, TRUE), name, w - 4 * pad), r, 0.68f, out ? dim : light);
+				line(uaFitText(UA_TXT_PLAYER0 + slot, F(14, FALSE), name, w - 4 * pad), r, 0.68f, out ? dim : light);
 				UnicodeString hint;
-				hint.format(bot ? L"\u0411\u043e\u0442: %ls\n%ls\n%ls%ls" : L"%ls\n%ls\n%ls%ls", full.str(),
-					p->getPlayerTemplate() ? p->getPlayerTemplate()->getDisplayName().str() : L"",
-					side == 0 ? L"\u0417\u0430\u0445\u0456\u0434" : L"\u0421\u0445\u0456\u0434", out ? L", \u0432\u0438\u0431\u0443\u0432" : L"");
+				hint.format(bot ? UA_T(L"\u0411\u043e\u0442: %ls\n%ls\n%ls%ls", L"Bot: %ls\n%ls\n%ls%ls") : L"%ls\n%ls\n%ls%ls", full.str(),
+					UAArmies_name(p->getPlayerTemplate()).str(),
+					side == 0 ? UA_T(L"\u0417\u0430\u0445\u0456\u0434", L"West") : UA_T(L"\u0421\u0445\u0456\u0434", L"East"), out ? UA_T(L", \u0432\u0438\u0431\u0443\u0432", L", out") : L"");
 				UAHud_hint(r, hint);
 			}
 		}
-		// roads: who pushes where
-		static const wchar_t *road[3] = { L"\u0412\u0435\u0440\u0445", L"\u0426\u0435\u043d\u0442\u0440", L"\u041d\u0438\u0437" };
-		static const char *counter[3] = { "RzA2Top", "RzA1Mid", "RzA0Bot" };
-		UAHud_topRect(UAR_ArtTop, &r);
-		const Int cw = (Int)(112 * k), ch = (Int)(20 * k), y = r.hi.y + (Int)(2 * k);
-		for (Int i = 0; i < 3; ++i)
-		{
-			const Int v = uaCounter(counter[i]);
-			IRegion2D chip;
-			chip.lo.x = cx + (Int)((i - 1) * 118 * k) - cw / 2; chip.hi.x = chip.lo.x + cw;
-			chip.lo.y = y; chip.hi.y = y + ch;
-			TheDisplay->drawFillRect(chip.lo.x, y, cw, ch, bg);
-			TheDisplay->drawOpenRect(chip.lo.x, y, cw, ch, 1.0f, edge);
-			UnicodeString t;
-			if (v > 0) t.format(L"%ls: \u0417\u0430\u0445\u0456\u0434 +%d", road[i], v);
-			else if (v < 0) t.format(L"%ls: \u0421\u0445\u0456\u0434 +%d", road[i], -v);
-			else t.format(L"%ls: \u0440\u0456\u0432\u043d\u043e", road[i]);
-			line(uaText(UA_TXT_ROAD0 + i, F(11, FALSE), t), chip, 0.5f, v > 0 ? westC : v < 0 ? eastC : dim);
-		}
+		uaFrontStrip_draw(cx, k);
 		return TRUE;
 	}
 
@@ -400,7 +537,7 @@ static Bool UARubizhBar_draw()
 	// clock and next wave
 	TheDisplay->drawFillRect(cx - clockW / 2, top, clockW, barH, GameMakeColor(26, 32, 18, 240));
 	uaDrawCentered(uaText(UA_TXT_CLOCK, s_uaFontBig, uaClockText(clock)), cx, top + S(3), light);
-	UnicodeString next; next.format(L"\u0445\u0432\u0438\u043b\u044f \u0447\u0435\u0440\u0435\u0437 %ls", uaClockText(uaCounter("RzA5Next")).str());
+	UnicodeString next; next.format(UA_T(L"\u0445\u0432\u0438\u043b\u044f \u0447\u0435\u0440\u0435\u0437 %ls", L"wave in %ls"), uaClockText(uaCounter("RzA5Next")).str());
 	uaDrawCentered(uaText(UA_TXT_NEXT, s_uaFontSmall, next), cx, top + barH - S(13), dim);
 
 	// scores
@@ -425,23 +562,11 @@ static Bool UARubizhBar_draw()
 			TheDisplay->drawFillRect(x, top + barH - S(7), boxW, S(4), out ? dim : (Color)UADraw_playerColor(p));
 			const Int slot = (side == 0 ? 0 : 4) + (i & 3);
 			UnicodeString name = p->getPlayerDisplayName();
-			// the army's badge on top (UA_Army_<PlayerTemplate> from the mod), the player's name under it;
-			// an army without a badge shows its name in small letters instead
-			const Image *badge = nullptr;
-			if (p->getPlayerTemplate())
+			// the army's flag on top, the player's name under it; an army without a flag shows its name in small letters instead
+			const IRegion2D sign = { { x, top + S(6) }, { x + boxW, top + S(26) } };
+			if (!uaArmySign(p, sign, out))
 			{
-				AsciiString key; key.format("UA_Army_%s", p->getPlayerTemplate()->getName().str());
-				badge = TheMappedImageCollection ? TheMappedImageCollection->findImageByName(key) : nullptr;
-			}
-			if (badge)
-			{
-				const Int bs = S(20);
-				TheDisplay->drawImage(badge, x + boxW / 2 - bs / 2, top + S(6), x + boxW / 2 + bs / 2, top + S(6) + bs,
-															out ? GameMakeColor(255, 255, 255, 110) : GameMakeColor(255, 255, 255, 255));
-			}
-			else
-			{
-				UnicodeString army = p->getPlayerTemplate() ? p->getPlayerTemplate()->getDisplayName() : UnicodeString::TheEmptyString;
+				UnicodeString army = UAArmies_name(p->getPlayerTemplate());
 				uaDrawCentered(uaFitText(UA_TXT_ARMY0 + slot, s_uaFontSmall, army, boxW - S(8)), x + boxW / 2, top + S(10), dim);
 			}
 			uaDrawCentered(uaFitText(UA_TXT_PLAYER0 + slot, s_uaFontMid, name, boxW - S(8)), x + boxW / 2, top + S(27), out ? dim : light);
@@ -449,7 +574,7 @@ static Bool UARubizhBar_draw()
 	}
 
 	// roads: who pushes where
-	static const wchar_t *roadName[3] = { L"\u0412\u0435\u0440\u0445", L"\u0426\u0435\u043d\u0442\u0440", L"\u041d\u0438\u0437" };
+	const wchar_t *const roadName[3] = { UA_T(L"\u0412\u0435\u0440\u0445", L"Top"), UA_T(L"\u0426\u0435\u043d\u0442\u0440", L"Centre"), UA_T(L"\u041d\u0438\u0437", L"Bottom") };
 	static const char *roadCounter[3] = { "RzA2Top", "RzA1Mid", "RzA0Bot" };
 	const Int chipW = S(92), chipH = S(15), chipY = top + barH + S(3);
 	for (Int r = 0; r < 3; ++r)
@@ -458,9 +583,9 @@ static Bool UARubizhBar_draw()
 		const Int x = cx + (r - 1) * (chipW + gap) - chipW / 2;
 		TheDisplay->drawFillRect(x, chipY, chipW, chipH, bg);
 		UnicodeString t;
-		if (v > 0) t.format(L"%ls: \u0417\u0430\u0445\u0456\u0434 +%d", roadName[r], v);
-		else if (v < 0) t.format(L"%ls: \u0421\u0445\u0456\u0434 +%d", roadName[r], -v);
-		else t.format(L"%ls: \u0440\u0456\u0432\u043d\u043e", roadName[r]);
+		if (v > 0) t.format(UA_T(L"%ls: \u0417\u0430\u0445\u0456\u0434 +%d", L"%ls: West +%d"), roadName[r], v);
+		else if (v < 0) t.format(UA_T(L"%ls: \u0421\u0445\u0456\u0434 +%d", L"%ls: East +%d"), roadName[r], -v);
+		else t.format(UA_T(L"%ls: \u0440\u0456\u0432\u043d\u043e", L"%ls: even"), roadName[r]);
 		uaDrawCentered(uaText(UA_TXT_ROAD0 + r, s_uaFontSmall, t), x + chipW / 2, chipY + S(2), v > 0 ? westC : v < 0 ? eastC : dim);
 	}
 	(void)gold;
@@ -1487,7 +1612,7 @@ InGameUI::InGameUI()
 	m_renderFpsBold = TRUE;
 	m_renderFpsPosition.x = kHudAnchorX;
 	m_renderFpsPosition.y = kHudAnchorY;
-	m_renderFpsColor = GameMakeColor( 255, 255, 0, 255 );
+	m_renderFpsColor = GameMakeColor( 242, 181, 58, 255 );
 	m_renderFpsLowColor = GameMakeColor( 190, 180, 130, 255 );
 	m_renderFpsLimitColor = GameMakeColor(119, 119, 119, 255);
 	m_renderFpsDropColor = GameMakeColor( 0, 0, 0, 255 );
@@ -1552,9 +1677,9 @@ InGameUI::InGameUI()
 	m_namedTimerReadyBold = FALSE;
 
 
-	m_namedTimerNormalColor	= GameMakeColor(255, 255,   0, 255);
+	m_namedTimerNormalColor	= GameMakeColor(242, 181,  58, 255);
 	m_namedTimerReadyColor	= GameMakeColor(255,   0, 255, 255);
-	m_namedTimerFlashColor	= GameMakeColor(  0, 255, 255, 255);
+	m_namedTimerFlashColor	= GameMakeColor(255, 226, 140, 255);
 	m_namedTimerLastFlashFrame = 0;
 	m_namedTimerUsedFlashColor = TRUE; // so next one is false
 	m_showNamedTimers = TRUE;
@@ -2014,6 +2139,7 @@ void InGameUI::handleBuildPlacements()
 		{
 			m_placeIcon[ 0 ]->setPosition( &world );
 			m_placeIcon[ 0 ]->setOrientation( angle );
+			UABorders_move( world, angle );
 
 			//
 			// check to see if this is a legal location to build something at and tint or "un-tint"
@@ -2023,13 +2149,20 @@ void InGameUI::handleBuildPlacements()
 			// delay time between checks or we need to come up with a way of recording what is
 			// valid and what isn't or "fudge" the results to feel "ok"
 			//
-			if( TheGameClient->getFrame() & 0x1 )
+			// UA build: several pictures are drawn in one frame of the game, and nothing about the place changes between them but the mouse:
+			// one question in a frame is enough, it costs several ms on our map
+			static UnsignedInt s_asked = 0;
+			const UnsignedInt askedNow = TheGameClient->getFrame();
+			if( askedNow != s_asked )
 			{
+				s_asked = askedNow;
+				UASpike spike("placing: may it stand here", 4.0);
 				TheTerrainVisual->removeAllBibs();
 
 				Object *builderObject = TheGameLogic->findObjectByID( getPendingPlaceSourceObjectID() );
 
 				LegalBuildCode lbc;
+				UABorders_begin( m_pendingPlaceType, world, angle );
 				lbc = TheBuildAssistant->isLocationLegalToBuild( &world,
 																												 m_pendingPlaceType,
 																												 angle,
@@ -2041,6 +2174,8 @@ void InGameUI::handleBuildPlacements()
 																												 BuildAssistant::IGNORE_STEALTHED,
 																												 builderObject,
 																												 nullptr );
+
+				UABorders_end( lbc );
 
 				if( lbc != LBC_OK )
 					m_placeIcon[ 0 ]->colorTint( &IllegalBuildColor );
@@ -2171,6 +2306,8 @@ void InGameUI::preDraw()
 //DECLARE_PERF_TIMER(InGameUI_update)
 void InGameUI::update()
 {
+	UAMusic_update();
+	UATalk_update();
 	//USE_PERF_TIMER(InGameUI_update)
 	Int i;
 
@@ -2384,7 +2521,10 @@ void InGameUI::update()
 			{
 				UnicodeString buffer;
 
-				buffer.format(TheGameText->fetch( "GUI:ControlBarMoneyDisplay" ), currentMoney );
+				if( UAHud_on() )		// UA build: the banknote beside it says which money it is
+					currentMoney >= 1000 ? buffer.format( L"%d %03d", currentMoney / 1000, currentMoney % 1000 ) : buffer.format( L"%d", currentMoney );
+				else
+					buffer.format(TheGameText->fetch( "GUI:ControlBarMoneyDisplay" ), currentMoney );
 				GadgetStaticTextSetText( moneyWin, buffer );
 				lastMoney = currentMoney;
 
@@ -2485,6 +2625,7 @@ void InGameUI::unregisterWindowLayout( WindowLayout *layout )
 //-------------------------------------------------------------------------------------------------
 void InGameUI::reset()
 {
+	UACounter_reset();		// the templates of a map go with its match
 	m_isQuitMenuVisible = FALSE;
 	m_inputEnabled = true;
 	// reset the command bar
@@ -2585,6 +2726,9 @@ void InGameUI::freeMessageResources()
 	Int i;
 
 	UAFeed_reset();
+	UAAnnounce_reset();
+	UAGuide_reset();
+	UAMusic_reset();
 
 	// release display strings and set text to empty
 	for( i = 0; i < MAX_UI_MESSAGES; i++ )
@@ -2810,6 +2954,13 @@ void InGameUI::createMoveHint( const GameMessage *msg )
 		}
 	}
 
+	// UA build: our own arrows, drawn by code (UAOrders.h)
+	if (UAOrders_on())
+	{
+		UAOrders_mark(msg->getArgument( 0 )->location, msg->getType() == GameMessage::MSG_DO_ATTACKMOVETO ? UAOrder::ATTACK_GO : UAOrder::GO);
+		return;
+	}
+
 	m_moveHint[ m_nextMoveHint ].frame = TheGameClient->getFrame();
 	m_moveHint[ m_nextMoveHint ].pos = msg->getArgument( 0 )->location;
 
@@ -2864,8 +3015,15 @@ void InGameUI::createGarrisonHint( const GameMessage *msg )
 	* in just a tooltip.  An object might get a tooltip and show its hit points.
  */
 //-------------------------------------------------------------------------------------------------
+static ObjectID s_uaFogPlace = INVALID_ID;		///< UA build: the place under the pointer that stands in the fog, the mouse itself does not find it there
+
 void InGameUI::createMouseoverHint( const GameMessage *msg )
 {
+	if (UAHud_aimsDig() || UASelfTest_hudHidden)		// UA build: a line is being drawn there, or a picture taken: no plate over it
+	{
+		TheMouse->setCursorTooltip(UnicodeString::TheEmptyString);
+		return;
+	}
 	if (m_isScrolling || m_isSelecting)
 		return; // no mouseover for you
 
@@ -2893,6 +3051,7 @@ void InGameUI::createMouseoverHint( const GameMessage *msg )
 	}
 	if (underWindow)
 	{
+		TheMouse->setCursorTooltip(UnicodeString::TheEmptyString);	// UA build: words about the last thing do not stay over the bar
 		setMouseCursor(Mouse::ARROW); // regardless of m_mouseMode
 		return;
 	}
@@ -2903,12 +3062,23 @@ void InGameUI::createMouseoverHint( const GameMessage *msg )
 
 	DrawableID oldID = m_mousedOverDrawableID;
 
-	if (msg->getType() == GameMessage::MSG_MOUSEOVER_DRAWABLE_HINT)
+	// UA build: only words, no order can be given to it, so the pointer goes on as over open ground
+	const Object *uaFog = msg->getType() == GameMessage::MSG_MOUSEOVER_LOCATION_HINT && UAHud_fixedCamera() ? UAPlaces_inFog(msg->getArgument(0)->location) : nullptr;
+	const ObjectID uaFogBefore = s_uaFogPlace;
+	s_uaFogPlace = uaFog ? uaFog->getID() : INVALID_ID;
+	if (s_uaFogPlace != uaFogBefore)
+	{
+		TheMouse->setCursorTooltip(UnicodeString::TheEmptyString);
+		TheMouse->resetTooltipDelay();
+	}
+
+	if (msg->getType() == GameMessage::MSG_MOUSEOVER_DRAWABLE_HINT || uaFog)
 	{
 		TheMouse->setCursorTooltip(UnicodeString::TheEmptyString );
 		m_mousedOverDrawableID = INVALID_DRAWABLE_ID;
-		const Drawable *draw = TheGameClient->findDrawableByID(msg->getArgument(0)->drawableID);
+		const Drawable *draw = uaFog ? uaFog->getDrawable() : TheGameClient->findDrawableByID(msg->getArgument(0)->drawableID);
 		const Object *obj = draw ? draw->getObject() : nullptr;
+		UASupplySign_under( obj );		// UA build: the docks are IGNORED_IN_GUI, the id below stays empty for them
 		if( obj )
 		{
 
@@ -2979,6 +3149,15 @@ void InGameUI::createMouseoverHint( const GameMessage *msg )
 			}
 
 
+			// UA build: a place that infantry captures belongs to whom the player last knew as its owner
+			const Bool uaPlace = UAHud_fixedCamera() && UAPlaces_kind(obj) != UAPLACE_NONE;
+			if (uaPlace)
+			{
+				player = UAPlaces_owner(obj);
+				if (player == nullptr)
+					player = ThePlayerList->getNeutralPlayer();
+			}
+
 			UnicodeString str = thingTemplate->getDisplayName();
 			UnicodeString displayName = thingTemplate->getDisplayName();
 			if( str.isEmpty() )
@@ -3046,6 +3225,39 @@ void InGameUI::createMouseoverHint( const GameMessage *msg )
 				warehouseFeedback.format(TheGameText->fetch("TOOLTIP:SupplyWarehouse"), value);
 				str.concat(warehouseFeedback);
 			}
+			UAThingTip uaTip;
+			Bool uaSays = FALSE;		// more than the name, which stands above the thing anyway
+			const UnicodeString uaWhat = player == ThePlayerList->getLocalPlayer() && !uaPlace ? UnicodeString::TheEmptyString : UATip_ofObject(obj);		// UA build: what a building of the map is good for
+			if (!uaWhat.isEmpty())
+			{
+				str.concat(L"\n");
+				str.concat(uaWhat);
+				uaSays = TRUE;
+			}
+			// UA build: experience for destroying it. Nothing for one that pretends to be somebody else's, the number would give it away
+			const Int uaExp = player && player == obj->getControllingPlayer() && UAHud_side(player) != UAHud_side(ThePlayerList->getLocalPlayer()) ? UAExp_ofKill(obj, ThePlayerList->getLocalPlayer()) : 0;
+			if (uaExp > 0)
+			{
+				UnicodeString uaLine;
+				uaLine.format(UA_T(L"\u0417\u0430 \u0437\u043d\u0438\u0449\u0435\u043d\u043d\u044f: +%d \u0434\u043e\u0441\u0432\u0456\u0434\u0443", L"For destroying it: +%d XP"), uaExp);
+				str.concat(L"\n");
+				str.concat(uaLine);
+				uaTip.words = uaLine;
+				uaSays = TRUE;
+			}
+			// UA build: what beats an enemy, but not one of the buildings that are worth taking. "thingTemplate" and "player" are what a disguised one pretends to be, so nothing is given away
+			const Player *uaMe = ThePlayerList->getLocalPlayer();
+			if (UACounter_on() && uaWhat.isEmpty() && player && uaMe && uaMe->isPlayerActive() && uaMe->getDefaultTeam() && player->getRelationship(uaMe->getDefaultTeam()) == ENEMIES)
+			{
+				uaTip.answers = UACounter_answers(thingTemplate, uaMe->getPlayerTemplate());
+				const UnicodeString uaLine = UACounter_line(thingTemplate, uaMe->getPlayerTemplate());		// where our interface is not there
+				if (!uaLine.isEmpty())
+				{
+					str.concat(L"\n");
+					str.concat(uaLine);
+					uaSays = TRUE;
+				}
+			}
 
       if (player)
 			{
@@ -3060,10 +3272,11 @@ void InGameUI::createMouseoverHint( const GameMessage *msg )
 
 				Int x, y;
 				ThePartitionManager->worldToCell(obj->getPosition()->x, obj->getPosition()->y, &x, &y);
-				if( ThePartitionManager->getShroudStatusForPlayer(localPlayerIndex, x, y) == CELLSHROUD_CLEAR )
+				const CellShroudStatus uaShroud = ThePartitionManager->getShroudStatusForPlayer(localPlayerIndex, x, y);
+				if( uaShroud == CELLSHROUD_CLEAR || (uaPlace && uaShroud == CELLSHROUD_FOGGED) )
 				{
 					RGBColor rgb;
-					if( disguised )
+					if( disguised || uaPlace )
 					{
 						rgb.setFromInt( player->getPlayerColor() );
 					}
@@ -3091,7 +3304,26 @@ void InGameUI::createMouseoverHint( const GameMessage *msg )
 					//any popup box at all if that is the case!
 					if( displayName.compare( TheGameText->fetch( "OBJECT:Prop" ) ) )
 					{
-	  				TheMouse->setCursorTooltip(tooltip, -1, &rgb );
+	  				TheMouse->setCursorTooltip(tooltip, -1, &rgb, uaSays ? 1.4f : 1.0f );
+						TheMouse->uaTooltipOfThing( uaSays );
+						uaTip.name = displayName;
+						if( !uaWhat.isEmpty() )
+						{
+							if( !uaTip.words.isEmpty() )
+							{
+								uaTip.words.concat( L"\n" );
+							}
+							uaTip.words.concat( uaWhat );
+						}
+						uaTip.side = UAHud_side( player );
+						if( player->isPlayableSide() )
+						{
+							uaTip.owner = ((Player *)player)->getPlayerDisplayName();
+							uaTip.colour = player->getPlayerColor();
+						}
+						else if( uaPlace )
+							uaTip.owner = UA_T(L"\u041d\u0456\u0447\u0438\u044f", L"Nobody's");
+						UAHud_setThingTip( uaTip );
 					}
 				}
 			}
@@ -3100,8 +3332,11 @@ void InGameUI::createMouseoverHint( const GameMessage *msg )
 	}
 	else
 	{
+		UASupplySign_under( nullptr );
 		m_mousedOverDrawableID = INVALID_DRAWABLE_ID;
 	}
+	if (uaFog)
+		m_mousedOverDrawableID = INVALID_DRAWABLE_ID;
 
 	if (oldID != m_mousedOverDrawableID)
 	{
@@ -3143,6 +3378,57 @@ void InGameUI::createMouseoverHint( const GameMessage *msg )
 	}
 }
 
+static GameMessage::Type s_uaHint = GameMessage::MSG_INVALID;		///< the last hint, for the word beside the cursor
+
+//-------------------------------------------------------------------------------------------------
+/** UA build: the seven cursors say what sort of order a click gives, this short word says which one. nullptr: the sign is enough */
+//-------------------------------------------------------------------------------------------------
+const wchar_t *UAOrders_word( Int cursor )
+{
+	if (s_uaFogPlace != INVALID_ID)		// the words about the place stand there
+		return nullptr;
+	if (const wchar_t *supplies = UASupplySign_word())		// a dock says itself what can be had there
+		return supplies;
+	if( !UAStyle_on() || !TheInGameUI || !TheGameClient )
+		return nullptr;
+	const Drawable *draw = TheGameClient->findDrawableByID( TheInGameUI->getMousedOverDrawableID() );
+	const Object *obj = draw ? draw->getObject() : nullptr;
+	const DrawableList *chosen = TheInGameUI->getAllSelectedDrawables();
+	const Object *own = chosen && !chosen->empty() ? chosen->front()->getObject() : nullptr;
+	const Bool building = obj && obj->isKindOf( KINDOF_STRUCTURE );
+	const CommandButton *command = TheInGameUI->getGUICommand();
+	switch( cursor )
+	{
+		case Mouse::ENTER_FRIENDLY:
+		case Mouse::BOARD:
+			if( own && own->isKindOf( KINDOF_AIRCRAFT ) )
+				return UA_T(L"\u0421\u0456\u0441\u0442\u0438", L"Land");
+			return building ? UA_T(L"\u0417\u0430\u0439\u0442\u0438", L"Go in") : UA_T(L"\u0421\u0456\u0441\u0442\u0438", L"Get in");
+		case Mouse::DOCK:
+			return obj && obj->isLocallyControlled() ? UA_T(L"\u0417\u0434\u0430\u0442\u0438 \u0432\u0430\u043d\u0442\u0430\u0436", L"Unload") : UA_T(L"\u0417\u0430\u0431\u0440\u0430\u0442\u0438 \u0432\u0430\u043d\u0442\u0430\u0436", L"Load");
+		case Mouse::ENTER_AGGRESSIVELY:
+			if( command && command->getCommandType() == GUI_COMMAND_COMBATDROP )
+				return UA_T(L"\u0412\u0438\u0441\u0430\u0434\u0438\u0442\u0438", L"Drop troops");
+			if( command ? command->getCommandType() == GUICOMMANDMODE_CONVERT_TO_CARBOMB : s_uaHint == GameMessage::MSG_CONVERT_TO_CARBOMB_HINT )
+				return UA_T(L"\u0417\u0430\u043c\u0456\u043d\u0443\u0432\u0430\u0442\u0438", L"Rig with a bomb");
+			return building ? UA_T(L"\u0414\u0438\u0432\u0435\u0440\u0441\u0456\u044f", L"Sabotage") : UA_T(L"\u0417\u0430\u0445\u043e\u043f\u0438\u0442\u0438", L"Take over");
+		case Mouse::GET_REPAIRED: return UA_T(L"\u041d\u0430 \u0440\u0435\u043c\u043e\u043d\u0442", L"Repair");
+		case Mouse::GET_HEALED: return UA_T(L"\u041b\u0456\u043a\u0443\u0432\u0430\u0442\u0438\u0441\u044f", L"Heal");
+		case Mouse::DO_REPAIR: return UA_T(L"\u041b\u0430\u0433\u043e\u0434\u0438\u0442\u0438", L"Repair");
+		case Mouse::RESUME_CONSTRUCTION: return UA_T(L"\u0414\u043e\u0431\u0443\u0434\u0443\u0432\u0430\u0442\u0438", L"Finish building");
+		case Mouse::CAPTUREBUILDING: return UA_T(L"\u0417\u0430\u0445\u043e\u043f\u0438\u0442\u0438", L"Capture");
+		case Mouse::HACK: return UA_T(L"\u0417\u043b\u0430\u043c\u0430\u0442\u0438", L"Hack");
+		case Mouse::DISGUISE_AS_VEHICLE: return UA_T(L"\u0417\u0430\u043c\u0430\u0441\u043a\u0443\u0432\u0430\u0442\u0438\u0441\u044f", L"Disguise");
+		case Mouse::ATTACKMOVETO: return UA_T(L"\u0406\u0442\u0438 \u0437 \u0431\u043e\u0454\u043c", L"Attack move");
+		case Mouse::SET_RALLY_POINT: return UA_T(L"\u0422\u043e\u0447\u043a\u0430 \u0437\u0431\u043e\u0440\u0443", L"Rally point");
+		case Mouse::WAYPOINT: return UA_T(L"\u041c\u0430\u0440\u0448\u0440\u0443\u0442", L"Route");
+		case Mouse::DEFECTOR: return UA_T(L"\u041e\u0445\u043e\u0440\u043e\u043d\u044f\u0442\u0438", L"Guard");
+		case Mouse::PLACE_BEACON: return UA_T(L"\u041c\u0456\u0442\u043a\u0430", L"Beacon");
+		case Mouse::NO_ATTACK: return UA_T(L"\u041d\u0435 \u0432\u0440\u0430\u0437\u0438\u0442\u0438", L"Can't be hit");
+	}
+	return nullptr;
+}
+
 //-------------------------------------------------------------------------------------------------
 /** A command would be given if a click were to happen, so give a preview hint of what it would be.
 	* Changing the mouse cursor is an example
@@ -3172,6 +3458,7 @@ void InGameUI::createCommandHint( const GameMessage *msg )
 //#endif
 
 
+	s_uaHint = t;
 	setRadiusCursorNone();
   if ( TheGlobalData->m_doubleClickAttackMove )
   {
@@ -3267,7 +3554,8 @@ void InGameUI::createCommandHint( const GameMessage *msg )
 						setMouseCursor( Mouse::ATTACK_OBJECT );
 						break;
 					case GameMessage::MSG_DO_ATTACK_OBJECT_AFTER_MOVING_HINT:
-						setMouseCursor( Mouse::OUTRANGE );
+						// UA build: they walk up to it by themselves, a click means attack all the same. The arrow to both sides said nothing to anybody
+						setMouseCursor( UAStyle_on() ? Mouse::ATTACK_OBJECT : Mouse::OUTRANGE );
 						break;
 					case GameMessage::MSG_DO_FORCE_ATTACK_OBJECT_HINT:
 						setMouseCursor( Mouse::FORCE_ATTACK_OBJECT );
@@ -3291,7 +3579,7 @@ void InGameUI::createCommandHint( const GameMessage *msg )
 						setMouseCursor( Mouse::RESUME_CONSTRUCTION );
 						break;
 					case GameMessage::MSG_ENTER_HINT:
-						setMouseCursor( Mouse::ENTER_FRIENDLY );
+						setMouseCursor( obj && !obj->isKindOf( KINDOF_STRUCTURE ) && TheMouse->m_cursorInfo[ Mouse::BOARD ].cursorName.isNotEmpty() ? Mouse::BOARD : Mouse::ENTER_FRIENDLY );
 						break;
 					case GameMessage::MSG_CONVERT_TO_CARBOMB_HINT:
 					case GameMessage::MSG_HIJACK_HINT:
@@ -3313,7 +3601,7 @@ void InGameUI::createCommandHint( const GameMessage *msg )
 						setMouseCursor( Mouse::HACK );
 						break;
 					case GameMessage::MSG_IMPOSSIBLE_ATTACK_HINT:
-						setMouseCursor( Mouse::GENERIC_INVALID );
+						setMouseCursor( TheMouse->m_cursorInfo[ Mouse::NO_ATTACK ].cursorName.isEmpty() ? Mouse::GENERIC_INVALID : Mouse::NO_ATTACK );
 						break;
 					case GameMessage::MSG_SET_RALLY_POINT_HINT:
 						if ( !drawSelectable )
@@ -3577,6 +3865,7 @@ const CommandButton *InGameUI::getGUICommand() const
 //-------------------------------------------------------------------------------------------------
 void InGameUI::destroyPlacementIcons()
 {
+	UABorders_off();
 	Int i;
 
 	for( i = 0; i < TheGlobalData->m_maxLineBuildObjects; ++i )
@@ -4079,7 +4368,7 @@ void InGameUI::postWindowDraw()
 	Int hudOffsetX = 0;
 	Int hudOffsetY = 0;
 
-	if (m_networkLatencyPointSize > 0 && TheGameLogic->isInMultiplayerGame())
+	if (m_networkLatencyPointSize > 0 && TheNetwork && TheGameLogic->isInMultiplayerGame())
 	{
 		drawNetworkLatency(hudOffsetX, hudOffsetY);
 	}
@@ -4099,7 +4388,7 @@ void InGameUI::postWindowDraw()
 		drawGameTime();
 	}
 
-	if (m_playerInfoListPointSize > 0 && TheGameLogic->isInGame() && TheControlBar->isObserverControlBarOn())
+	if (m_playerInfoListPointSize > 0 && TheGameLogic->isInGame() && TheControlBar->isObserverControlBarOn() && !(UAReplay_on() && UAHud_on()))
 	{
 		drawPlayerInfoList();
 	}
@@ -4121,6 +4410,8 @@ void InGameUI::postDraw()
 		// GeneralsX @feature ClaudeCode 22/11/2026 Game messages start at the left edge of the UI layout rect instead of the far screen corner.
 		x = m_messagePosition.x + TheDisplay->getUILayoutOriginX();
 		y = m_messagePosition.y;
+		UAAnnounce_draw();
+		UAKills_draw();
 		UAFeed_draw();   // UA build: on the left at half height, clear of the match bar
 		for( i = MAX_UI_MESSAGES - 1; i >= 0; i-- )
 		{
@@ -4385,6 +4676,7 @@ void InGameUI::postDraw()
 				}
 			}
 		}
+		UAKills_below( startY );		// the log of kills begins under them
 	}
 
 	// UA build: team pings on the ground
@@ -4449,7 +4741,7 @@ void InGameUI::postDraw()
 
 	// draw named timers
 	// UA build: on the Rubizh map the named timers become a Dota-style top bar (see UARubizhBar_draw)
-	if (TheGameLogic->getFrame() > 0 && m_showNamedTimers && UARubizhBar_draw())
+	if (UASandbox_on() || (TheGameLogic->getFrame() > 0 && m_showNamedTimers && UARubizhBar_draw()))
 	{
 	}
 	else if (TheGameLogic->getFrame() > 0 && m_showNamedTimers)
@@ -4817,9 +5109,9 @@ void InGameUI::displayCantBuildMessage( LegalBuildCode lbc )
 
 		//---------------------------------------------------------------------------------------------
 		case LBC_NO_CLEAR_PATH:
-			// UA build: on the Rubizh map the roads and passages of the base stay free
+			// UA build: on the Rubizh map a way for vehicles stays free in the base
 			if (TheScriptEngine && TheScriptEngine->getCounter("RzA6Clock") != nullptr)
-				message(UnicodeString(L"\u0422\u0443\u0442 \u043f\u0440\u043e\u0457\u0437\u0434: \u043b\u0438\u0448 \u043c\u0456\u0441\u0446\u0435 \u0434\u043b\u044f \u0442\u0435\u0445\u043d\u0456\u043a\u0438"));
+				message(UnicodeString(UA_T(L"\u0417\u0430\u043b\u0438\u0448\u0442\u0435 \u043f\u0440\u043e\u0457\u0437\u0434: \u0442\u0435\u0445\u043d\u0456\u043a\u0430 \u043c\u0430\u0454 \u043f\u0440\u043e\u0439\u0442\u0438 \u0434\u043e \u0432\u043e\u0440\u0456\u0442, \u0448\u0442\u0430\u0431\u0443 \u0439 \u0431\u0443\u0434\u0456\u0432\u0435\u043b\u044c", L"Leave a way: vehicles must get to the gates, the HQ and the buildings")));
 			else
 				message( "GUI:CantBuildNoClearPath" );
 			break;
@@ -5756,6 +6048,8 @@ void InGameUI::buildRegion( const ICoord2D *anchor, const ICoord2D *dest, IRegio
 //-------------------------------------------------------------------------------------------------
 void InGameUI::addFloatingText(const UnicodeString& text,const Coord3D *pos, Color color)
 {
+	if( UAEarn_text(text, *pos, color) )		// UA build: in our own look
+		return;
 	if( TheGameLogic->getDrawIconUI() )
 	{
 		FloatingTextData *newFTD = newInstance( FloatingTextData );
@@ -5921,6 +6215,9 @@ void InGameUI::drawFloatingText()
 //-------------------------------------------------------------------------------------------------
 void InGameUI::clearFloatingText()
 {
+	UAEarn_reset();
+	UAHits_reset();
+	UAKills_reset();
 	FloatingTextData *ftd;
 	// loop through and draw all the texts
 	for(FloatingTextListIt it = m_floatingTextList.begin(); it != m_floatingTextList.end();)
@@ -5949,6 +6246,9 @@ void InGameUI::popupMessage( const AsciiString& identifier, Int x, Int y, Int wi
 		clearPopupMessageData();
 
 	UpdateDiplomacyBriefingText(identifier, FALSE);
+
+	if (UAGuide_hidesPopup(identifier))
+		return;		// UA build: the guide tells it piece by piece
 
 	UnicodeString message = TheGameText->fetch(identifier);
 
@@ -6340,7 +6640,7 @@ void InGameUI::selectNextIdleWorker()
 				}*/
 
 		// center on the unit
-		TheTacticalView->userLookAt(selectThisObject->getPosition());
+		UACamera_go(selectThisObject->getPosition());
 	}
 }
 
@@ -6609,12 +6909,15 @@ void InGameUI::updateRenderFpsString()
 
 void InGameUI::drawNetworkLatency(Int &x, Int &y)
 {
-	const UnsignedInt networkLatencyFrames = TheNetwork->getRunAhead();
+	// UA build: the way there and back in ms. The steps that orders wait, which stood here, also grow with a slow computer.
+	UAPing ping;
+	const UnsignedInt networkLatencyFrames = UADirect_own(&ping) && ping.ms >= 0 ? (UnsignedInt)max(1, ping.ms) : 0;
 
 	if (networkLatencyFrames != m_lastNetworkLatencyFrames)
 	{
 		UnicodeString latencyStr;
-		latencyStr.format(L"%u", networkLatencyFrames);
+		if (networkLatencyFrames)
+			latencyStr.format(UA_T(L"%u \u043c\u0441", L"%u ms"), networkLatencyFrames);
 		m_networkLatencyString->setText(latencyStr);
 		m_lastNetworkLatencyFrames = networkLatencyFrames;
 	}
@@ -6744,10 +7047,75 @@ void InGameUI::drawGameTime()
 	m_gameTimeFrameString->draw(horizontalFrameOffset, m_gameTimePosition.y, GameMakeColor(180,180,180,255), m_gameTimeDropColor);
 }
 
+/// UA build: the same list for who watches a match, in our look: a plate for each side, the colour of the player, his name, his money
+static Bool drawPlayersOfMatch( DisplayString *const *names, DisplayString *const *sums, Int baseX, Int middleY )
+{
+	if (!UAHud_on())
+		return FALSE;
+	const Player *who[MAX_PLAYER_COUNT];
+	Int side[MAX_PLAYER_COUNT];
+	Int count = 0;
+	for (Int s = 0; s <= 2; ++s)
+		for (Int i = 0; i < MAX_SLOTS && count < MAX_PLAYER_COUNT; ++i)
+		{
+			const Player *p = ThePlayerList->getPlayerFromSlotIndex(i);
+			if (p && !p->isPlayerObserver() && UAHud_side(p) == s)
+			{
+				who[count] = p;
+				side[count++] = s;
+			}
+		}
+	if (!count)
+		return FALSE;
+	const Real k = UAHud_scale();
+	GameFont *nameFont = TheWindowManager->winFindFont("UAInter", max(8, (Int)(13 * k + 0.5f)), FALSE);
+	GameFont *sumFont = TheWindowManager->winFindFont("UAInterBold", max(8, (Int)(13 * k + 0.5f)), FALSE);
+	const Int gap = (Int)(9 * k), line = (Int)(25 * k), bar = max(2, (Int)(3 * k));
+	Int nameW = 0, sumW = 0;
+	for (Int i = 0; i < count; ++i)
+	{
+		const UnsignedInt m = who[i]->getMoney()->countMoney();
+		UnicodeString sum;
+		if (m >= 1000)
+			sum.format(L"%ls %d %03d", UAMoney_sign(side[i]), (Int)(m / 1000), (Int)(m % 1000));
+		else
+			sum.format(L"%ls %d", UAMoney_sign(side[i]), (Int)m);
+		const UnicodeString name = const_cast<Player *>(who[i])->getPlayerDisplayName();
+		names[i]->setFont(nameFont);
+		sums[i]->setFont(sumFont);
+		if (names[i]->getText() != name)
+			names[i]->setText(name);
+		if (sums[i]->getText() != sum)
+			sums[i]->setText(sum);
+		nameW = max(nameW, names[i]->getWidth());
+		sumW = max(sumW, sums[i]->getWidth());
+	}
+	const Int wide = bar + gap + nameW + 2 * gap + sumW + gap;
+	Int y = middleY - (count * line + (side[0] != side[count - 1] ? gap : 0)) / 2;
+	for (Int i = 0; i < count; ++i)
+	{
+		if (i && side[i] != side[i - 1])
+			y += gap;
+		const Bool out = !const_cast<Player *>(who[i])->isPlayerActive();
+		const Int alpha = out ? 110 : 255;
+		TheDisplay->drawFillRect(baseX, y, wide, line, GameMakeColor(14, 17, 15, 190));
+		TheDisplay->drawFillRect(baseX, y, bar, line, who[i]->getPlayerColor());
+		Int w, h;
+		names[i]->getSize(&w, &h);
+		names[i]->draw(baseX + bar + gap, y + (line - h) / 2, GameMakeColor(236, 234, 224, alpha), GameMakeColor(0, 0, 0, alpha));
+		sums[i]->getSize(&w, &h);
+		sums[i]->draw(baseX + wide - gap - w, y + (line - h) / 2, GameMakeColor(242, 181, 58, alpha), GameMakeColor(0, 0, 0, alpha));
+		y += line;
+	}
+	return TRUE;
+}
+
 void InGameUI::drawPlayerInfoList()
 {
 	const Int baseX = (Int)(m_playerInfoListPosition.x * TheDisplay->getWidth());
 	const Int baseY = (Int)(m_playerInfoListPosition.y * TheDisplay->getHeight());
+	if (drawPlayersOfMatch(m_playerInfoList.values[PlayerInfoList::ValueType_Name], m_playerInfoList.values[PlayerInfoList::ValueType_Money], baseX, baseY))
+		return;
 	const Int lineH = m_playerInfoList.labels[PlayerInfoList::LabelType_Team]->getFont()->height;
 	const Int columnGap = static_cast<Int>(lineH * (6.0f / 12.0f) + 0.5f);
 

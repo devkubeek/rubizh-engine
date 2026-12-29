@@ -240,6 +240,7 @@ public:
 	virtual Int  getSpaceIndex( ObjectID id ) const = 0;
 	virtual Bool reserveSpace(ObjectID id, Real parkingOffset, PPInfo* info) = 0;
 	virtual void releaseSpace(ObjectID id) = 0;
+	virtual void uaPassSpace(ObjectID from, ObjectID to) {}		///< UA build: another plane stands there now
 	virtual Bool reserveRunway(ObjectID id, Bool forLanding) = 0;
 	virtual void calcPPInfo( ObjectID id, PPInfo *info ) = 0;
 	virtual void releaseRunway(ObjectID id) = 0;

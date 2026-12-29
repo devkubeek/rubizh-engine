@@ -46,10 +46,13 @@
 //         Includes
 //-----------------------------------------------------------------------------
 #include "W3DDevice/GameClient/HeightMap.h"
+#include "Common/UASpike.h"
 
 #ifndef USE_FLAT_HEIGHT_MAP // Flat height map uses flattened textures. jba. [3/20/2003]
 
 #include <stdlib.h>
+#include <chrono>
+#include <optional>
 #include <WW3D2/assetmgr.h>
 #include <WW3D2/texture.h>
 #include <WWMath/tri.h>
@@ -87,6 +90,13 @@
 #include "WW3D2/scene.h"
 #include "W3DDevice/GameClient/W3DPoly.h"
 #include "W3DDevice/GameClient/W3DCustomScene.h"
+#include "W3DDevice/GameClient/UAGround.h"
+#include "W3DDevice/GameClient/W3DPostProcess.h"
+#include "GameClient/UAWeather.h"
+#include "W3DDevice/GameClient/UAGrass.h"
+#include "W3DDevice/GameClient/UABloodDraw.h"
+#include "W3DDevice/GameClient/UAFlags.h"
+#include "W3DDevice/GameClient/UARuts.h"
 
 #include "Common/UnitTimings.h" //Contains the DO_UNIT_TIMINGS define jba.
 
@@ -104,8 +114,64 @@ HeightMapRenderObjClass *TheHeightMap = nullptr;
 
 static ShaderClass detailOpaqueShader(SC_DETAIL_BLEND);
 
-#define DEFAULT_MAX_FRAME_EXTRABLEND_TILES		256	//default number of terrain tiles rendered per call (must fit in one VB)
-#define DEFAULT_MAX_MAP_EXTRABLEND_TILES		2048	//default size of array allocated to hold all map extra blend tiles.
+/** UA build: where our own light throws the shadows of the clouds, the picture of clouds that the original lays over the ground would do it a second time, in
+spots of 40 units that repeat every 315. An even grey as bright as its middle takes its place, so that the ground stays as light as it was. */
+static TextureClass *uaClouds( TextureClass *clouds )
+{
+	if (!clouds || !TheW3DPostProcess || !TheGlobalData->m_enablePostProcessing || !UAWeather_active() || !UALook_on(UALOOK_AIR))
+		return clouds;
+	static TextureClass *s_even = nullptr;
+	if (!s_even)
+	{
+		s_even = MSGNEW("TextureClass") TextureClass(4, 4, WW3D_FORMAT_A8R8G8B8, MIP_LEVELS_1);
+		SurfaceClass *surface = s_even->Get_Surface_Level();
+		if (surface)
+		{
+			Int pitch = 0;
+			UnsignedByte *bits = (UnsignedByte *)surface->Lock(&pitch);
+			if (bits)
+			{
+				for (Int y = 0; y < 4; ++y)
+					for (Int x = 0; x < 4; ++x)
+						((UnsignedInt *)(bits + y * pitch))[x] = 0xffdedede;
+				surface->Unlock();
+			}
+			REF_PTR_RELEASE(surface);
+		}
+	}
+	return s_even;
+}
+
+/// UA build: the ground with ragged edges between its kinds; one pass in place of those of the shader manager
+static Bool uaBeginGround( TextureClass *land, TextureClass *clouds, TextureClass *lightMap, Bool over )
+{
+	if (!TheW3DPostProcess || !UAWeather_active() || !UALook_on(UALOOK_GROUND) || !land)
+		return FALSE;
+	UAGroundLook look;
+	look.land = (IDirect3DTexture8 *)land->Peek_D3D_Texture();
+	look.clouds = clouds ? (IDirect3DTexture8 *)clouds->Peek_D3D_Texture() : nullptr;
+	look.lightMap = lightMap ? (IDirect3DTexture8 *)lightMap->Peek_D3D_Texture() : nullptr;
+	look.noise = TheW3DPostProcess->noise();
+	W3DShaderManager::getCloudOffset(&look.cloudX, &look.cloudY);
+	look.smoothFar = TheGlobalData->m_trilinearTerrainTex;
+	look.smooth = look.smoothFar || TheGlobalData->m_bilinearTerrainTex;
+	// W3D sets its own states now, so that it does not do it over ours
+	Renderer::Apply_Render_State_Changes();
+	if (UAGround_begin(look, over))
+		return TRUE;
+	Renderer::Invalidate_Cached_Render_States();
+	return FALSE;
+}
+
+static void uaEndGround()
+{
+	UAGround_end();
+	ShaderClass::Invalidate();
+	Renderer::Invalidate_Cached_Render_States();
+}
+
+#define DEFAULT_MAX_FRAME_EXTRABLEND_TILES		768	//default number of terrain tiles rendered per call (must fit in one VB)
+#define DEFAULT_MAX_MAP_EXTRABLEND_TILES		8192	//default size of array allocated to hold all map extra blend tiles.
 #define DEFAULT_MAX_BATCH_SHORELINE_TILES		512	//maximum number of terrain tiles rendered per call (must fit in one VB)
 #define DEFAULT_MAX_MAP_SHORELINE_TILES		4096	//default size of array allocated to hold all map shoreline tiles.
 
@@ -122,8 +188,11 @@ static ShaderClass detailOpaqueShader(SC_DETAIL_BLEND);
 //=============================================================================
 void HeightMapRenderObjClass::freeIndexVertexBuffers()
 {
+	UAGrass_release();
+	UAFlags_release();
 	REF_PTR_RELEASE(m_indexBuffer);
 
+	uaFreeSpare();
 	if (m_vertexBufferTiles) {
 		for (int i=0; i<m_numVertexBufferTiles; i++)
 			REF_PTR_RELEASE(m_vertexBufferTiles[i]);
@@ -144,6 +213,7 @@ void HeightMapRenderObjClass::freeIndexVertexBuffers()
 //=============================================================================
 Int HeightMapRenderObjClass::freeMapResources()
 {
+	uaReportFree();
 	BaseHeightMapRenderObjClass::freeMapResources();
 	freeIndexVertexBuffers();
 
@@ -151,6 +221,32 @@ Int HeightMapRenderObjClass::freeMapResources()
 }
 
 //=============================================================================
+
+/// Does any part of this ground tile lie in the view? When not sure, yes.
+Bool HeightMapRenderObjClass::uaTileSeen(const CameraClass &camera, Int x, Int y)
+{
+	// a tile that is only partly filled has vertices nobody has written
+	if (!UALook_on(UALOOK_CULL) || !m_vertexBufferBackup || (x + 1) * VERTEX_BUFFER_TILE_LENGTH > m_x - 1 || (y + 1) * VERTEX_BUFFER_TILE_LENGTH > m_y - 1)
+		return TRUE;
+	if ((Int)m_uaTileBoxes.size() != m_numVertexBufferTiles)
+		m_uaTileBoxes.assign(m_numVertexBufferTiles, UATileBox());
+	UATileBox &box = m_uaTileBoxes[y * m_numVBTilesX + x];
+	if (!box.known)
+	{
+		const VERTEX_FORMAT *v = getVertexBufferBackup(x, y);
+		Vector3 low(v->x, v->y, v->z), high = low;
+		for (Int i = 1; i < HEIGHTMAP_VERTEX_NUM; ++i)
+		{
+			++v;
+			low.X = min(low.X, v->x); low.Y = min(low.Y, v->y); low.Z = min(low.Z, v->z);
+			high.X = max(high.X, v->x); high.Y = max(high.Y, v->y); high.Z = max(high.Z, v->z);
+		}
+		box.middle = (low + high) * 0.5f;
+		box.extent = (high - low) * 0.5f + Vector3(MAP_XY_FACTOR, MAP_XY_FACTOR, MAP_XY_FACTOR);
+		box.known = TRUE;
+	}
+	return !camera.Cull_Box(AABoxClass(box.middle, box.extent));
+}
 
 DX8VertexBufferClass *HeightMapRenderObjClass::getVertexBufferTile(Int x, Int y)
 {
@@ -185,6 +281,7 @@ UnsignedInt HeightMapRenderObjClass::doTheDynamicLight(VERTEX_FORMAT *vb, VERTEX
 	shadeG = ((diffuse>>8)&0x00FF) * oo255;
 	shadeB = (diffuse&0x00FF) * oo255;
 
+	const Real ownR = shadeR, ownG = shadeG, ownB = shadeB;
 	Int alpha = (diffuse>>24)&0x00FF;
 	Int k;
 	for (k=0; k<numLights; k++) {
@@ -201,6 +298,8 @@ UnsignedInt HeightMapRenderObjClass::doTheDynamicLight(VERTEX_FORMAT *vb, VERTEX
 				lightDirection -= lightLoc;
 				double range, midRange;
 				pLight->Get_Far_Attenuation_Range(midRange, range);
+				if (lightDirection.Length2() >= range * range && range > midRange)
+					continue;	// UA build: out of reach adds nothing: of many small fires most are, for any one point
 				Real dist = lightDirection.Length();
 				// GeneralsX @bugfix fbraz3 08/10/2026 Allow dynamic lights with zero or small inner radius
 				if (range <= 0.1 || range <= midRange) continue;
@@ -251,6 +350,17 @@ UnsignedInt HeightMapRenderObjClass::doTheDynamicLight(VERTEX_FORMAT *vb, VERTEX
 		shadeG += factor*ambient.Y;
 		shadeB += factor*ambient.Z;
 
+	}
+	// UA build: under the shaders the sun comes on top of this. A volley of explosions in one place would add up to pure white:
+	// however many there are, they add no more than a third, and keep their colour
+	if (UAWeather_active() && UALook_on(UALOOK_SUN))
+	{
+		const Real r = shadeR - ownR, g = shadeG - ownG, b = shadeB - ownB, most = max(r, max(g, b));
+		if (most > 0.0f)
+		{
+			const Real k = 1.0f / (1.0f + most * 2.8f);
+			shadeR = ownR + r * k; shadeG = ownG + g * k; shadeB = ownB + b * k;
+		}
 	}
 	if (shadeR > 1.0) shadeR = 1.0;
 	if(shadeR < 0.0f) shadeR = 0.0f;
@@ -338,8 +448,15 @@ Int HeightMapRenderObjClass::updateVB(DX8VertexBufferClass	*pVB, VERTEX_FORMAT *
 			lightRay[lightIndex].Set(-lightPos.x, -lightPos.y, -lightPos.z);
 		}
 
-		DX8VertexBufferClass::WriteLockClass lockVtxBuffer(pVB);
-		VERTEX_FORMAT *vbHardware = (VERTEX_FORMAT*)lockVtxBuffer.Get_Vertex_Array();
+		const Bool uaOwn = data >= m_vertexBufferBackup && data < m_vertexBufferBackup + m_numVertexBufferTiles * HEIGHTMAP_VERTEX_NUM;	// not a tile of the video report
+		if (uaOwn && (Int)m_uaTileBoxes.size() == m_numVertexBufferTiles)
+			m_uaTileBoxes[(data - m_vertexBufferBackup) / HEIGHTMAP_VERTEX_NUM].known = FALSE;
+		if (uaOwn && !m_uaOnlyBackup && m_uaLightState != UALIGHT_NONE && (Int)m_uaLit.size() == m_numVertexBufferTiles)
+			m_uaLit[(data - m_vertexBufferBackup) / HEIGHTMAP_VERTEX_NUM] = 0;	// written with the light still in use
+		std::optional<DX8VertexBufferClass::WriteLockClass> lockVtxBuffer;
+		if (!m_uaOnlyBackup)
+			lockVtxBuffer.emplace(pVB);
+		VERTEX_FORMAT *vbHardware = m_uaOnlyBackup ? nullptr : (VERTEX_FORMAT*)lockVtxBuffer->Get_Vertex_Array();
 		VERTEX_FORMAT *vBase = data;
 		// Note that we are building the vertex buffer data in the memory buffer, data.
 		// At the bottom, we will copy the final vertex data for one cell into the
@@ -545,7 +662,8 @@ Int HeightMapRenderObjClass::updateVB(DX8VertexBufferClass	*pVB, VERTEX_FORMAT *
 				// We don't copy the whole vertex buffer because we often update only
 				// a couple of rows and its a lot faster to just copy the ones that change.
 				Int offset = pCurVertices - vBase;
-				memcpy(vbHardware+offset, pCurVertices, 4*sizeof(VERTEX_FORMAT));
+				if (vbHardware)
+					memcpy(vbHardware+offset, pCurVertices, 4*sizeof(VERTEX_FORMAT));
 			}
 		}
 		return 0; //success.
@@ -730,7 +848,7 @@ Int HeightMapRenderObjClass::updateVBForLightOptimized(DX8VertexBufferClass	*pVB
 		//
 		constexpr const Int quad_right_offset = 4;
 		constexpr const Int quad_below_offset = vertsPerRow;
-		//constexpr const Int quad_below_right_offset = vertsPerRow + 4;
+		constexpr const Int quad_below_right_offset = vertsPerRow + 4;
 
 		//
 		// i,j loop over the quads affected by the light.  Each quad has its *own* 4 vertices.  This
@@ -846,13 +964,13 @@ Int HeightMapRenderObjClass::updateVBForLightOptimized(DX8VertexBufferClass	*pVB
 				}
 				if (j < y1-1) {
 					// copy light to (down,1)
-					//(vBase + offset + quad_below_offset + 1)->diffuse = light_copy;
-					(vBase + offset + quad_right_offset + 1)->diffuse = (light_copy&0x00FFFFFF) | ((vbaseMirror + offset + quad_right_offset + 1)->diffuse&0xff000000) ;
+					// UA build: this and the next one went to the quad on the right: every row of cells had one light from edge to edge,
+					// and the glow of an explosion ended in a straight line on its south side
+					(vBase + offset + quad_below_offset + 1)->diffuse = (light_copy&0x00FFFFFF) | ((vbaseMirror + offset + quad_below_offset + 1)->diffuse&0xff000000) ;
 				}
 				if ((i < x1-1) && (j < y1-1)) {
 					// copy light to (right+down,0)
-					//(vBase + offset + quad_below_right_offset)->diffuse = light_copy;
-					(vBase + offset + quad_right_offset)->diffuse = (light_copy&0x00FFFFFF) | ((vbaseMirror + offset + quad_right_offset)->diffuse&0xff000000) ;
+					(vBase + offset + quad_below_right_offset)->diffuse = (light_copy&0x00FFFFFF) | ((vbaseMirror + offset + quad_below_right_offset)->diffuse&0xff000000) ;
 				}
 				vb++;	vbMirror++;
 
@@ -1344,6 +1462,7 @@ Int HeightMapRenderObjClass::initHeightData(Int x, Int y, WorldHeightMap *pMap, 
 
 		m_vertexBufferTiles = NEW DX8VertexBufferClass*[m_numVertexBufferTiles];
 		m_vertexBufferBackup = NEW VERTEX_FORMAT [m_numVertexBufferTiles * HEIGHTMAP_VERTEX_NUM];
+		m_uaTileBoxes.clear();
 
 		for (i=0; i<m_numVertexBufferTiles; i++) {
 #ifdef USE_NORMALS
@@ -1557,7 +1676,112 @@ void HeightMapRenderObjClass::On_Frame_Update()
 //=============================================================================
 void HeightMapRenderObjClass::staticLightingChanged()
 {
+	const Bool ready = m_uaLightState == UALIGHT_READY, full = m_needFullUpdate;
 	BaseHeightMapRenderObjClass::staticLightingChanged();
+	if (ready)
+	{
+		m_needFullUpdate = full;	// it only has to be sent to the graphics card, before the next picture
+		m_uaLightState = UALIGHT_SHOW;
+	}
+	else
+		m_uaLightState = UALIGHT_NONE;
+}
+
+/// UA build: see Display. The work itself is done in updateCenter
+Bool HeightMapRenderObjClass::uaPrepareLight(const GlobalData::TerrainLighting *ground)
+{
+	if (!ground || !m_vertexBufferTiles || !m_vertexBufferBackup)
+	{
+		if (m_uaLightState != UALIGHT_SHOW)
+			m_uaLightState = UALIGHT_NONE;
+		return TRUE;
+	}
+	if (m_uaLightState == UALIGHT_NONE)
+	{
+		std::copy(ground, ground + MAX_GLOBAL_LIGHTS, m_uaLight);
+		m_uaLit.assign(m_numVertexBufferTiles, 0);
+		m_uaLightState = UALIGHT_MAKING;
+	}
+	return m_uaLightState == UALIGHT_READY;
+}
+
+void HeightMapRenderObjClass::uaGoOnWithLight(WorldHeightMap *pMap, RefRenderObjListIterator *pLightsIterator)
+{
+	if ((Int)m_uaSpare.size() != m_numVertexBufferTiles)
+	{
+		uaFreeSpare();
+		m_uaSpare.assign(m_numVertexBufferTiles, nullptr);
+		m_uaLit.assign(m_numVertexBufferTiles, 0);
+	}
+	if ((Int)m_uaLit.size() != m_numVertexBufferTiles)
+		m_uaLit.assign(m_numVertexBufferTiles, 0);	// the size of the drawn ground has changed
+	// the tiles are worked out as always, only with the other light
+	GlobalData &data = *TheWritableGlobalData;
+	RGBColor ambient[MAX_GLOBAL_LIGHTS], diffuse[MAX_GLOBAL_LIGHTS];
+	Coord3D from[MAX_GLOBAL_LIGHTS];
+	for (Int i = 0; i < MAX_GLOBAL_LIGHTS; ++i)
+	{
+		ambient[i] = data.m_terrainAmbient[i]; diffuse[i] = data.m_terrainDiffuse[i]; from[i] = data.m_terrainLightPos[i];
+		data.m_terrainAmbient[i] = m_uaLight[i].ambient; data.m_terrainDiffuse[i] = m_uaLight[i].diffuse; data.m_terrainLightPos[i] = m_uaLight[i].lightPos;
+	}
+	m_uaOnlyBackup = TRUE;
+	const auto began = std::chrono::steady_clock::now();
+	Bool all = TRUE;
+	for (Int n = 0; n < m_numVertexBufferTiles; ++n)
+	{
+		if (m_uaLit[n])
+			continue;
+		if (std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - began).count() > 0.7f)
+		{
+			all = FALSE;
+			break;
+		}
+		const Int x = n % m_numVBTilesX, y = n / m_numVBTilesX, left = x * VERTEX_BUFFER_TILE_LENGTH, low = y * VERTEX_BUFFER_TILE_LENGTH;
+		const Int right = min(left + (Int)VERTEX_BUFFER_TILE_LENGTH, m_x - 1), high = min(low + (Int)VERTEX_BUFFER_TILE_LENGTH, m_y - 1);
+		if (left < right && low < high)
+			updateVB(getVertexBufferTile(x, y), getVertexBufferBackup(x, y), left, low, right, high, left, low, pMap, pLightsIterator);
+		uaFillSpare(n);
+		m_uaLit[n] = 1;
+	}
+	m_uaOnlyBackup = FALSE;
+	for (Int i = 0; i < MAX_GLOBAL_LIGHTS; ++i)
+	{
+		data.m_terrainAmbient[i] = ambient[i]; data.m_terrainDiffuse[i] = diffuse[i]; data.m_terrainLightPos[i] = from[i];
+	}
+	m_uaLightState = all ? UALIGHT_READY : UALIGHT_MAKING;
+}
+
+void HeightMapRenderObjClass::uaFillSpare(Int n)
+{
+	if (!m_uaSpare[n])
+		m_uaSpare[n] = NEW_REF(DX8VertexBufferClass,(DX8_VERTEX_FORMAT,HEIGHTMAP_VERTEX_NUM,DX8VertexBufferClass::USAGE_DEFAULT));
+	DX8VertexBufferClass::WriteLockClass lock(m_uaSpare[n]);
+	memcpy(lock.Get_Vertex_Array(), m_vertexBufferBackup + n * HEIGHTMAP_VERTEX_NUM, HEIGHTMAP_VERTEX_NUM * sizeof(VERTEX_FORMAT));
+}
+
+void HeightMapRenderObjClass::uaFreeSpare()
+{
+	for (DX8VertexBufferClass *&buffer : m_uaSpare)
+		REF_PTR_RELEASE(buffer);
+	m_uaSpare.clear();
+}
+
+void HeightMapRenderObjClass::uaShowLight()
+{
+	UASpike spike("new light to the ground", 3.0);
+	// Sending all tiles in this picture took 10 to 20 ms, a jerk every few seconds. They wait on the graphics card already.
+	m_uaLightState = UALIGHT_NONE;
+	if ((Int)m_uaSpare.size() != m_numVertexBufferTiles || (Int)m_uaLit.size() != m_numVertexBufferTiles)
+	{
+		m_needFullUpdate = true;		// the buffers were made anew in between
+		return;
+	}
+	for (Int n = 0; n < m_numVertexBufferTiles; ++n)
+	{
+		if (!m_uaLit[n] || !m_uaSpare[n])
+			uaFillSpare(n);		// the ground was changed there since, by a crater for example
+		std::swap(m_vertexBufferTiles[n], m_uaSpare[n]);
+	}
 }
 
 #define CENTER_LIMIT 2
@@ -1654,6 +1878,7 @@ rendered portion of the terrain. Only a small section is rendered at any time.
 //=============================================================================
 void HeightMapRenderObjClass::updateCenter(CameraClass *camera, const Vector3 *cameraPivot, RefRenderObjListIterator *pLightsIterator)
 {
+	UASpike spike("ground around the camera");
 	if (m_map==nullptr) {
 		return;
 	}
@@ -1666,6 +1891,18 @@ void HeightMapRenderObjClass::updateCenter(CameraClass *camera, const Vector3 *c
 	BaseHeightMapRenderObjClass::updateCenter(camera, cameraPivot, pLightsIterator);
 
 	m_updating = true;
+	if (m_uaLightState == UALIGHT_SHOW)
+		uaShowLight();
+	struct GoOn	// on every way out, after the ground has moved with the camera
+	{
+		HeightMapRenderObjClass &ground;
+		RefRenderObjListIterator *lights;
+		~GoOn()
+		{
+			if (ground.m_uaLightState == UALIGHT_MAKING || ground.m_uaLightState == UALIGHT_READY)
+				ground.uaGoOnWithLight(ground.m_map, lights);
+		}
+	} goOn = { *this, pLightsIterator };
 
 	if (m_x >= m_map->getXExtent() && m_y >= m_map->getYExtent())
 	{
@@ -2033,13 +2270,18 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
  		//Specify all textures that this shader may need.
  		W3DShaderManager::setTexture(0,m_stageZeroTexture);
  		W3DShaderManager::setTexture(1,m_stageZeroTexture);
- 		W3DShaderManager::setTexture(2,m_stageTwoTexture);	//cloud
+ 		W3DShaderManager::setTexture(2,uaClouds(m_stageTwoTexture));	//cloud
  		W3DShaderManager::setTexture(3,m_stageThreeTexture);//noise
 		//Disable writes to destination alpha channel (if there is one)
 		if (Renderer::Get_Back_Buffer_Format() == WW3D_FORMAT_A8R8G8B8)
 			DX8Wrapper::Set_DX8_Render_State(D3DRS_COLORWRITEENABLE,D3DCOLORWRITEENABLE_BLUE|D3DCOLORWRITEENABLE_GREEN|D3DCOLORWRITEENABLE_RED);
 	}
 
+	static UASpike::Tally s_part[8];
+	UASpike part(nullptr);
+	const Bool measured = !ShaderClass::Is_Backface_Culling_Inverted();	// the water mirror has a line of its own
+	if (measured) part.next("ground: tiles", 8.0, &s_part[0]);
+	Bool uaGround = FALSE;
 	Int pass;
 	// GeneralsX @bugfix fbraz3 08/10/2026 A water mirror leaves the ground out (Reforged pattern)
  	for (pass=0; pass<devicePasses && !ShaderClass::Is_Backface_Culling_Inverted(); pass++) {
@@ -2051,13 +2293,22 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
  				Renderer::Set_Shader(ShaderClass::_PresetOpaque2DShader);
  				Renderer::Set_Texture(0,nullptr);
    			} else {
- 				W3DShaderManager::setShader(st, pass);
+				if (pass == 0)
+				{
+					uaGround = uaBeginGround(m_stageZeroTexture, doCloud ? uaClouds(m_stageTwoTexture) : nullptr, TheGlobalData->m_useLightMap ? m_stageThreeTexture : nullptr, FALSE);
+					if (uaGround)
+						devicePasses = 1;
+				}
+				if (!uaGround)
+ 					W3DShaderManager::setShader(st, pass);
 			}
 		}
 
 		for (j=0; j<m_numVBTilesY; j++)
 			for (i=0; i<m_numVBTilesX; i++)
 			{
+				if (!uaTileSeen(rinfo.Camera, i, j))
+					continue;
 				Renderer::Set_Vertex_Buffer(getVertexBufferTile(i, j));
 #ifdef PRE_TRANSFORM_VERTEX
 				if (m_xformedVertexBuffer && pass==0) {
@@ -2085,13 +2336,16 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 
 	if (!doMultiPassWireFrame)
 	{
-		if (pass)	//shader was applied at least once?
+		if (uaGround)
+			uaEndGround();
+		else if (pass)	//shader was applied at least once?
  			W3DShaderManager::resetShader(st);
 
 		// GeneralsX @bugfix fbraz3 08/10/2026 A water mirror leaves the ground out, and everything drawn onto it
 		if (!ShaderClass::Is_Backface_Culling_Inverted())
 		{
 			//Draw feathered shorelines
+			part.next("ground: shores and blends", 8.0, &s_part[1]);
 			renderShoreLines(&rinfo.Camera);
 
 			//Do additional pass over any tiles that have 3 textures blended together.
@@ -2103,6 +2357,7 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 		Int yCoordMax = m_y+m_map->getDrawOrgY()-1;
 		Int xCoordMin = m_map->getDrawOrgX();
 		Int xCoordMax = m_x+m_map->getDrawOrgX()-1;
+		if (measured) part.next("ground: roads", 8.0, &s_part[2]);
 #ifdef DO_ROADS
 		Renderer::Set_Texture(0,nullptr);
 		Renderer::Set_Texture(1,nullptr);
@@ -2114,14 +2369,16 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 			if (Scene) {
 				RTS3DScene *pMyScene = (RTS3DScene *)Scene;
 				RefRenderObjListIterator pDynamicLightsIterator(pMyScene->getDynamicLights());
-				m_roadBuffer->drawRoads(&rinfo.Camera, doCloud?m_stageTwoTexture:nullptr, TheGlobalData->m_useLightMap?m_stageThreeTexture:nullptr,
+				m_roadBuffer->drawRoads(&rinfo.Camera, doCloud?uaClouds(m_stageTwoTexture):nullptr, TheGlobalData->m_useLightMap?m_stageThreeTexture:nullptr,
 					m_disableTextures,xCoordMin-m_map->getBorderSizeInline(), xCoordMax-m_map->getBorderSizeInline(), yCoordMin-m_map->getBorderSizeInline(), yCoordMax-m_map->getBorderSizeInline(), &pDynamicLightsIterator);
 			}
 		}
 	#endif
+	if (measured) part.next("ground: props", 8.0, &s_part[3]);
 	if (m_propBuffer) {
 		m_propBuffer->drawProps(rinfo);
 	}
+	if (measured) part.next("ground: scorches, bridges, tracks", 8.0, &s_part[4]);
 		Renderer::Set_Texture(0,nullptr);
 		Renderer::Set_Texture(1,nullptr);
 		m_stageTwoTexture->restore();
@@ -2137,17 +2394,50 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 		ShaderClass::Invalidate();
 		Renderer::Apply_Render_State_Changes();
 
-		m_bridgeBuffer->drawBridges(&rinfo.Camera, m_disableTextures, doCloud?m_stageTwoTexture:nullptr);
+		m_bridgeBuffer->drawBridges(&rinfo.Camera, m_disableTextures, doCloud?uaClouds(m_stageTwoTexture):nullptr);
 
 		// GeneralsX @bugfix fbraz3 08/10/2026 Skip terrain tracks during reflection pass (inverted culling)
 		if (TheTerrainTracksRenderObjClassSystem && !ShaderClass::Is_Backface_Culling_Inverted())
 			TheTerrainTracksRenderObjClassSystem->flush();
 
+		if (measured) part.next("ground: ruts", 8.0, &s_part[5]);
+		// UA build: ruts and churned earth, before the fog of war goes over the land
+		if (UARuts_texture() && TheW3DPostProcess && !m_disableTextures && !ShaderClass::Is_Backface_Culling_Inverted())
+		{
+			Vector3 sun(0.45f, 0.55f, 0.70f);
+			uaSunDirection(&sun);
+			const float towards[3] = { sun.X, sun.Y, sun.Z };
+			ShaderClass::Invalidate();
+			Renderer::Set_Texture(0, nullptr);
+			Renderer::Set_Texture(1, nullptr);
+			Renderer::Set_Material(m_vertexMaterialClass);
+			Renderer::Set_Shader(detailOpaqueShader);
+			Renderer::Set_Transform(RenderTransform_World, Matrix3D(true));
+			Renderer::Set_Index_Buffer(m_indexBuffer, 0);
+			Renderer::Set_Vertex_Buffer(getVertexBufferTile(0, 0));
+			// W3D sets its own states now, so that it does not do it over ours
+			Renderer::Apply_Render_State_Changes();
+			if (UARuts_begin(TheW3DPostProcess->noise(), towards))
+			{
+				renderTerrainPass(&rinfo.Camera);
+				UARuts_end();
+				const Matrix3D &eye = rinfo.Camera.Get_Transform();
+				const Real down = eye[2][2] > 0.15f ? eye[2][2] : 0.15f, way = (eye[2][3] - 30.0f) / down;	// to the middle of the view
+				UARuts_prints(eye[0][3] - eye[0][2] * way, eye[1][3] - eye[1][2] * way, 1000.0f);
+			}
+			ShaderClass::Invalidate();
+			Renderer::Invalidate_Cached_Render_States();
+		}
+
+		if (!m_disableTextures && !ShaderClass::Is_Backface_Culling_Inverted())
+			UABloodDraw_draw();		// UA build: marks of blood, over the mud and under the fog of war
+
+		if (measured) part.next("ground: fog of war", 8.0, &s_part[6]);
 		// The water a reflection lands on is shrouded already; avoid double shroud in mirror
 		if (m_shroud && rinfo.Additional_Pass_Count() && !ShaderClass::Is_Backface_Culling_Inverted())
 		{
 			rinfo.Peek_Additional_Pass(0)->Install_Materials();
-			renderTerrainPass(&rinfo.Camera);
+			renderTerrainPass(&rinfo.Camera, TRUE);
 			rinfo.Peek_Additional_Pass(0)->UnInstall_Materials();
 		}
 
@@ -2155,7 +2445,13 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 		Renderer::Apply_Render_State_Changes();
 	}
 	else
-			m_bridgeBuffer->drawBridges(&rinfo.Camera, m_disableTextures, m_stageTwoTexture);
+			m_bridgeBuffer->drawBridges(&rinfo.Camera, m_disableTextures, uaClouds(m_stageTwoTexture));
+
+  if (measured) part.next("ground: grass", 8.0, &s_part[7]);
+  // UA build: grass around the camera, after the shroud pass because it shades itself
+	if (!doMultiPassWireFrame && !ShaderClass::Is_Backface_Culling_Inverted() && !m_disableTextures)
+		UAGrass_want(m_map);
+  part.stop();
 
   if ( m_waypointBuffer )
 	  m_waypointBuffer->drawWaypoints(rinfo);
@@ -2174,8 +2470,130 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 
 
 
+void HeightMapRenderObjClass::uaReportFree()
+{
+	for (UAReportTile &t : m_uaReport)
+	{
+		REF_PTR_RELEASE(t.buffer);
+		t.built = FALSE;
+	}
+	m_uaReportOn = FALSE;
+}
+
+void HeightMapRenderObjClass::uaReportPlace(Real x, Real y)
+{
+	if (!m_map)
+		return;
+	const Int side = VERTEX_BUFFER_TILE_LENGTH, border = m_map->getBorderSizeInline();
+	const Int x0 = REAL_TO_INT(x / MAP_XY_FACTOR) + border - UAREPORT_SIDE * side / 2, y0 = REAL_TO_INT(y / MAP_XY_FACTOR) + border - UAREPORT_SIDE * side / 2;
+	for (Int i = 0; i < UAREPORT_SIDE * UAREPORT_SIDE; ++i)
+	{
+		m_uaReport[i].x = x0 + i % UAREPORT_SIDE * side;
+		m_uaReport[i].y = y0 + i / UAREPORT_SIDE * side;
+		m_uaReport[i].built = FALSE;
+	}
+	m_uaReportOn = TRUE;
+}
+
+/// a few tiles, those in the middle first. The work of updateVB, for another part of the land: it asks the map about its present part, so that is moved for a moment
+void HeightMapRenderObjClass::uaReportBuild(Int tiles)
+{
+	if (!m_uaReportOn || !m_map || !m_vertexBufferTiles || m_uaOnlyBackup)
+		return;
+	const Int side = VERTEX_BUFFER_TILE_LENGTH;
+	static const Int ORDER[UAREPORT_SIDE * UAREPORT_SIDE] = { 5, 6, 9, 10, 1, 2, 4, 7, 8, 11, 13, 14, 0, 3, 12, 15 };
+	for (Int n = 0; n < UAREPORT_SIDE * UAREPORT_SIDE && tiles > 0; ++n)
+	{
+		UAReportTile &t = m_uaReport[ORDER[n]];
+		if (t.built || t.x < 1 || t.y < 1 || t.x + side + 2 >= m_map->getXExtent() || t.y + side + 2 >= m_map->getYExtent())
+			continue;
+		if (!t.buffer)
+			t.buffer = NEW_REF(DX8VertexBufferClass, (DX8_VERTEX_FORMAT, HEIGHTMAP_VERTEX_NUM, DX8VertexBufferClass::USAGE_DEFAULT));
+		m_uaReportWork.resize(HEIGHTMAP_VERTEX_NUM);
+		const WorldHeightMap::DrawArea was = { m_map->getDrawOrgX(), m_map->getDrawOrgY(), m_map->getDrawWidth(), m_map->getDrawHeight() };
+		WorldHeightMap::DrawArea here = was;
+		here.originX = t.x;
+		here.originY = t.y;
+		const Int slidX = m_originX, slidY = m_originY;
+		m_originX = m_originY = 0;
+		m_map->setDrawArea(here);
+		updateVB(t.buffer, m_uaReportWork.data(), 0, 0, side, side, 0, 0, m_map, nullptr);
+		m_map->setDrawArea(was);
+		m_originX = slidX;
+		m_originY = slidY;
+		t.built = TRUE;
+		--tiles;
+	}
+}
+
+void HeightMapRenderObjClass::uaReportGround(RenderInfoClass &rinfo)
+{
+	if (!m_uaReportOn || !m_stageZeroTexture)
+		return;
+	m_stageTwoTexture->restore();
+	Renderer::Set_Texture(0, nullptr);
+	Renderer::Set_Texture(1, nullptr);
+	ShaderClass::Invalidate();
+	Renderer::Set_Transform(RenderTransform_World, Matrix3D(true));
+	Renderer::Set_Material(m_vertexMaterialClass);
+	Renderer::Set_Shader(m_shaderClass);
+	Renderer::Set_Index_Buffer(m_indexBuffer, 0);
+	const auto tiles = [this, &rinfo]()
+	{
+		for (const UAReportTile &t : m_uaReport)
+		{
+			if (!t.built)
+				continue;
+			const Real half = 0.5f * VERTEX_BUFFER_TILE_LENGTH * MAP_XY_FACTOR;
+			const SphereClass around(Vector3(ADJUST_FROM_INDEX_TO_REAL(t.x) + half, ADJUST_FROM_INDEX_TO_REAL(t.y) + half, 30.0f), half * 1.5f + 60.0f);
+			if (rinfo.Camera.Cull_Sphere(around))
+				continue;
+			Renderer::Set_Vertex_Buffer(t.buffer);
+			Renderer::Draw_Triangles(0, HEIGHTMAP_POLYGON_NUM, 0, HEIGHTMAP_VERTEX_NUM);
+		}
+	};
+	if (uaBeginGround(m_stageZeroTexture, nullptr, TheGlobalData->m_useLightMap ? m_stageThreeTexture : nullptr, FALSE))
+	{
+		tiles();
+		uaEndGround();
+	}
+	else
+	{
+		const W3DShaderManager::ShaderTypes st = W3DShaderManager::ST_TERRAIN_BASE;
+		W3DShaderManager::setTexture(0, m_stageZeroTexture);
+		W3DShaderManager::setTexture(1, m_stageZeroTexture);
+		const Int passes = W3DShaderManager::getShaderPasses(st);
+		for (Int pass = 0; pass < passes; ++pass)
+		{
+			W3DShaderManager::setShader(st, pass);
+			tiles();
+		}
+		W3DShaderManager::resetShader(st);
+	}
+	Renderer::Set_Texture(0, nullptr);
+	Renderer::Set_Texture(1, nullptr);
+	m_stageTwoTexture->restore();
+	ShaderClass::Invalidate();
+	Renderer::Set_Material(m_vertexMaterialClass);
+	if (m_roadBuffer)
+		m_roadBuffer->uaDrawPatch();
+	ShaderClass::Invalidate();
+	Renderer::Invalidate_Cached_Render_States();
+	// the fog of war over the land, as in Render
+	if (m_shroud && rinfo.Additional_Pass_Count())
+	{
+		Renderer::Set_Transform(RenderTransform_World, Matrix3D(true));
+		Renderer::Set_Index_Buffer(m_indexBuffer, 0);
+		rinfo.Peek_Additional_Pass(0)->Install_Materials();
+		tiles();
+		rinfo.Peek_Additional_Pass(0)->UnInstall_Materials();
+		ShaderClass::Invalidate();
+		Renderer::Apply_Render_State_Changes();
+	}
+}
+
 ///Performs additional terrain rendering pass, blending in the black shroud texture.
-void HeightMapRenderObjClass::renderTerrainPass(CameraClass *pCamera)
+void HeightMapRenderObjClass::renderTerrainPass(CameraClass *pCamera, Bool isShroud)
 {
 	Renderer::Set_Transform(RenderTransform_World,Matrix3D(true));
 
@@ -2186,6 +2604,15 @@ void HeightMapRenderObjClass::renderTerrainPass(CameraClass *pCamera)
 	for (Int j=0; j<m_numVBTilesY; j++)
 		for (Int i=0; i<m_numVBTilesX; i++)
 		{
+			if (pCamera && !uaTileSeen(*pCamera, i, j))
+				continue;
+			// UA build: the shroud multiplies, where it is white nothing changes
+			if (isShroud && pCamera && UALook_on(UALOOK_CULL) && (Int)m_uaTileBoxes.size() == m_numVertexBufferTiles)
+			{
+				const UATileBox &box = m_uaTileBoxes[j * m_numVBTilesX + i];
+				if (box.known && m_shroud->isAllBright(box.middle.X - box.extent.X, box.middle.Y - box.extent.Y, box.middle.X + box.extent.X, box.middle.Y + box.extent.Y))
+					continue;
+			}
 			Renderer::Set_Vertex_Buffer(getVertexBufferTile(i, j));
 #ifdef PRE_TRANSFORM_VERTEX
 			if (m_xformedVertexBuffer && pass==0) {
@@ -2277,8 +2704,13 @@ void HeightMapRenderObjClass::renderExtraBlendTiles()
 				Real p1=data[idx+1]*MAP_HEIGHT_SCALE;
 				Real p2=data[idx + 1 + xExtent]*MAP_HEIGHT_SCALE;
 				Real p3=data[idx + xExtent]*MAP_HEIGHT_SCALE;
-				if (cliffState && abs(p0-p2) > abs(p1-p3))	//cliffs sometimes force a flip
-					flipState = TRUE;
+				// UA build: the triangles of the cell below, whatever this blend would like; on other ones it sinks into slopes
+				{
+					Real baseU[4],baseV[4];
+					UnsignedByte baseAlpha[4];
+					flipState = FALSE;
+					m_map->getAlphaUVData(x-drawStartX,y-drawStartY,baseU,baseV,baseAlpha,&flipState);
+				}
 
 				vb->x=(x-border)*MAP_XY_FACTOR;
 				vb->y=(y-border)*MAP_XY_FACTOR;
@@ -2387,7 +2819,7 @@ void HeightMapRenderObjClass::renderExtraBlendTiles()
 		else
 		{
 			W3DShaderManager::setTexture(0,m_stageOneTexture);
-			W3DShaderManager::setTexture(1,m_stageTwoTexture);	//cloud
+			W3DShaderManager::setTexture(1,uaClouds(m_stageTwoTexture));	//cloud
 			W3DShaderManager::setTexture(2,m_stageThreeTexture);	//noise/lightmap
 
 			W3DShaderManager::ShaderTypes st = W3DShaderManager::ST_ROAD_BASE;
@@ -2411,15 +2843,23 @@ void HeightMapRenderObjClass::renderExtraBlendTiles()
 
 			Int devicePasses=W3DShaderManager::getShaderPasses(st);
 
+			const Bool uaGround = uaBeginGround(m_stageOneTexture, doCloud ? uaClouds(m_stageTwoTexture) : nullptr, TheGlobalData->m_useLightMap ? m_stageThreeTexture : nullptr, TRUE);
+			if (uaGround)
+				devicePasses = 1;
+
 			for (Int pass=0; pass < devicePasses; pass++)
 			{
-				W3DShaderManager::setShader(st, pass);
+				if (!uaGround)
+					W3DShaderManager::setShader(st, pass);
 				if (Is_Hidden() == 0) {
 					Renderer::Draw_Triangles(	0,indexCount/3, 0,	vertexCount);	//draw a quad, 2 triangles, 4 verts
 					m_numVisibleExtraBlendTiles += indexCount/6;
 				}
 			}
-			W3DShaderManager::resetShader(st);
+			if (uaGround)
+				uaEndGround();
+			else
+				W3DShaderManager::resetShader(st);
 		}
   }
 }

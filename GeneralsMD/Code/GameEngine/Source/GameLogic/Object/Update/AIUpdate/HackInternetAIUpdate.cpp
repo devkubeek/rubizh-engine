@@ -573,7 +573,7 @@ StateReturnType HackInternetState::update()
           }
 
 
-					TheInGameUI->addFloatingText( moneyString, &pos, GameMakeColor( 0, 255, 0, 255 ) );
+					TheInGameUI->addFloatingText( moneyString, &pos, owner->getControllingPlayer()->getPlayerColor() );
 				}
 
 				AudioEventRTS sound = *(owner->getTemplate()->getPerUnitSound( "UnitCashPing" ));

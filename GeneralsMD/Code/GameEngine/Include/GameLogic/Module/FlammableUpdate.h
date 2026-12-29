@@ -85,6 +85,7 @@ public:
 	virtual DamageModuleInterface* getDamage() override { return this; }
 
 	void tryToIgnite(); ///< FlammabeDamage uses this.  It is up to me to decide if I am burnable
+	UnsignedInt uaEnds() const { return m_status == FS_AFLAME ? m_aflameEndFrame : 0; }		///< UA build: frame, 0 = does not burn
 	Bool wouldIgnite(); ///< Since we need to cheat sometimes and light something directly, ask if this would light
 
 	//UpdateModuleInterface

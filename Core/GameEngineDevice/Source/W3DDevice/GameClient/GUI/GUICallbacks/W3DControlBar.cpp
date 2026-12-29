@@ -74,7 +74,7 @@ void W3DLeftHUDDraw( GameWindow *window, WinInstanceData *instData )
 
 		TheDisplay->drawVideoBuffer( video, pos.x, pos.y, pos.x + size.x, pos.y + size.y );
 	}
-	else if( rts::localPlayerHasRadar() )
+	else if( rts::localPlayerHasRadar() || UAHud_on() )		// UA build: without a radar it shows why (UANoise.h)
 	{
 		ICoord2D pos, size;
 		//W3DGameWinDefaultDraw( window, instData );

@@ -29,6 +29,7 @@
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#include "Common/UASpike.h"
 #include "Common/AudioAffect.h"
 #include "Common/AudioHandleSpecialValues.h"
 #include "Common/FramePacer.h"
@@ -46,7 +47,11 @@
 #include "Common/Team.h"
 #include "Common/Upgrade.h"
 
+#include "GameClient/UAMusic.h"
 #include "GameClient/UAFeed.h"
+#include "GameClient/UAMoment.h"
+#include "GameClient/UAHud.h"
+#include "GameClient/UALang.h"
 #include "GameClient/Anim2D.h"
 #include "GameClient/CampaignManager.h"
 #include "GameClient/CommandXlat.h"
@@ -215,7 +220,10 @@ void ScriptActions::doVictory()
 	{
 		const Player *localPlayer = ThePlayerList->getLocalPlayer();
 		Bool showObserverWindow = localPlayer->isPlayerObserver() || TheScriptEngine->hasShownMPLocalDefeatWindow();
-		if(showObserverWindow)
+		UAMoment_gaveUp(TRUE);		// UA build: on our map the end has one picture, also for him who had given up before his friends
+		if (UAMoment_end())
+			;
+		else if(showObserverWindow)
 			m_messageWindow = TheWindowManager->winCreateFromScript("Menus/ObserverQuit.wnd");
 		else
 		{
@@ -239,7 +247,10 @@ void ScriptActions::doDefeat()
 	{
 		const Player *localPlayer = ThePlayerList->getLocalPlayer();
 		Bool showObserverWindow = localPlayer->isPlayerObserver() || TheScriptEngine->hasShownMPLocalDefeatWindow();
-		if(showObserverWindow)
+		UAMoment_gaveUp(FALSE);		// UA build: on our map the end has one picture, also for him who had given up before his friends
+		if (UAMoment_end())
+			;
+		else if(showObserverWindow)
 			m_messageWindow = TheWindowManager->winCreateFromScript("Menus/ObserverQuit.wnd");
 		else
 		{
@@ -261,7 +272,10 @@ void ScriptActions::doLocalDefeat()
 	TheGameLogic->closeWindows();
 	if (!m_suppressNewWindows)
 	{
-		if(!TheVictoryConditions->amIObserver())
+		// UA build: on our map he goes on watching, the word of defeat belongs to the end of the battle
+		if (UAHud_on())
+			UAFeed_say(UAFEED_BAD, TRUE, UnicodeString(UA_T(L"\u0412\u0438 \u0432\u0438\u0431\u0443\u043b\u0438. \u0411\u0456\u0439 \u0442\u0440\u0438\u0432\u0430\u0454, \u0434\u0438\u0432\u0456\u0442\u044c\u0441\u044f \u0434\u0430\u043b\u0456", L"You are out. The battle goes on, keep watching")));
+		else if(!TheVictoryConditions->amIObserver())
 			m_messageWindow = TheWindowManager->winCreateFromScript("Menus/LocalDefeat.wnd");
 	}
 	if(TheCampaignManager)
@@ -3375,6 +3389,13 @@ void ScriptActions::doAmbientSoundsPause(Bool pausing)	// if true, then pause, i
 //-------------------------------------------------------------------------------------------------
 void ScriptActions::doMusicTrackChange(const AsciiString& newTrackName, Bool fadeout, Bool fadein)
 {
+	// UA build: on our map the music follows the match (UAMusic.cpp), a script must not break into it
+	if (UAMusic_leads())
+	{
+		TheScriptEngine->setCurrentTrackName(newTrackName);
+		return;
+	}
+
 	// Stop playing the music
 	if (fadeout) {
 		TheAudio->removeAudioEvent(AHSV_StopTheMusicFade);
@@ -6624,6 +6645,25 @@ void ScriptActions::doNamedSetTrainHeld( const AsciiString &locoName, const Bool
 //-------------------------------------------------------------------------------------------------
 void ScriptActions::executeAction( ScriptAction *pAction )
 {
+	// self-test: which action makes the game jerk?
+	struct Watch
+	{
+		ScriptAction *act;
+		UASpike::Clock::time_point began;
+		Watch(ScriptAction *a) : act(UASpike::on() ? a : nullptr) { if (act) began = UASpike::Clock::now(); }
+		~Watch()
+		{
+			if (!act)
+				return;
+			const double ms = std::chrono::duration<double, std::milli>(UASpike::Clock::now() - began).count();
+			if (ms < 4.0)
+				return;
+			fprintf(stderr, "[SPIKE] script action %d", (Int)act->getActionType());
+			for (Int i = 0; i < act->getNumParameters() && i < 3; ++i)
+				fprintf(stderr, " %s", act->getParameter(i)->getString().str());
+			fprintf(stderr, " %.1f ms\n", ms);
+		}
+	} watch(pAction);
 	switch (pAction->getActionType()) {
 		default:
 			DEBUG_CRASH(("Unknown ScriptAction type %d", pAction->getActionType())); return;

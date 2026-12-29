@@ -23,5 +23,7 @@ Int UAFeed_finaleFramesLeft();
 void UAFeed_crate( const Object *crate, const Player *who, UnsignedInt money );	///< somebody took a crate
 void UAFeed_destroyed( const Object *victim );							///< a building of a lane may have fallen
 void UAFeed_bought( const Player *who );								///< a friend used the shop
+Color UAFeed_readable( Color c, Real seen );								///< the colour of a player, light enough for a dark ground; seen 0..1
 void UAFeed_draw();
+Int UAFeed_top();											///< the upper edge of the lines on the screen now, a very large number = there are none
 void UAFeed_reset();

@@ -67,6 +67,7 @@
 #include "GameLogic/ObjectCreationList.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/ScriptEngine.h"
+#include "GameLogic/UAApproach.h"
 #include "GameLogic/Weapon.h"
 #include "GameLogic/WeaponSet.h"
 
@@ -381,6 +382,15 @@ public:
 				{
 					firstTransport = transport;
 				}
+				// UA build: a strike on the Rubizh map does not cross the whole map
+				const AIUpdateInterface *pilot = transport->getAIUpdateInterface();
+				if (pilot && pilot->getCurLocomotor() && UAApproach_start(moveToPos, UAApproach_opens(m_data.m_distToTarget) + m_data.m_preOpenDistance,
+					pilot->getCurLocomotor()->getMaxSpeedForCondition(transport->getBodyModule()->getDamageState()), &startPos))
+				{
+					orient = WWMath::Atan2( moveToPos.y - startPos.y, moveToPos.x - startPos.x );
+					UAApproach_appear(transport);
+					UAApproach_weaken(transport);
+				}
 				transport->setPosition(&startPos);
 				transport->setOrientation(orient);
 				transport->setProducer(primaryObj);
@@ -428,6 +438,7 @@ public:
 
 				// only the first guy in each formation gets a delivery decal
 				DeliverPayloadData data = m_data;
+				data.m_distToTarget = UAApproach_opens(data.m_distToTarget);		// UA build
 				if (formationIndex != 0)
 					data.m_deliveryDecalRadius = 0;
 				ai->deliverPayload( &moveToPos, &targetPos, &data );
@@ -957,6 +968,19 @@ protected:
 						di->setAnimNames(m_animSets[which].m_animInitial, m_animSets[which].m_animFlying, m_animSets[which].m_animFinal, m_fxFinal);
 					}
 				}
+			}
+		}
+
+		// RUBIZH: a wreck looks like the machine that died. An upgrade may change the model (ZTZ-96A to ZTZ-99A), so the wreck
+		// takes over the signs of the upgrade and its own model states choose. Only the picture, nothing of the match.
+		if (sourceObj && obj->isKindOf(KINDOF_HULK) && obj->getDrawable() && sourceObj->getDrawable())
+		{
+			const ModelConditionFlags& was = sourceObj->getDrawable()->getModelConditionFlags();
+			static const ModelConditionFlagType signs[] = { MODELCONDITION_WEAPONSET_PLAYER_UPGRADE, MODELCONDITION_USER_1, MODELCONDITION_USER_2 };
+			for (ModelConditionFlagType sign : signs)
+			{
+				if (was.test(sign))
+					obj->getDrawable()->setModelConditionState(sign);
 			}
 		}
 

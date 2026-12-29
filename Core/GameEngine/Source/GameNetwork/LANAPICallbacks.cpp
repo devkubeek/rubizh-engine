@@ -41,6 +41,7 @@
 #include "Common/QuotedPrintable.h"
 #include "Common/RandomValue.h"
 #include "Common/UserPreferences.h"
+#include "GameClient/UALang.h"
 #include "GameClient/UALobby.h"
 #include "GameClient/GameText.h"
 #include "GameClient/LanguageFilter.h"
@@ -49,6 +50,7 @@
 #include "GameLogic/GameLogic.h"
 #include "GameNetwork/FileTransfer.h"
 #include "GameNetwork/LANAPICallbacks.h"
+#include "GameNetwork/UAFind.h"
 #include "GameNetwork/networkutil.h"
 
 LANAPI *TheLAN = nullptr;
@@ -82,7 +84,8 @@ UnicodeString LANAPIInterface::getErrorStringFromReturnType( ReturnType ret )
 			return TheGameText->fetch("LAN:ErrorDuplicateName");
 		// GeneralsX @feature Captain97r 26/11/2026 Explain a simulation profile mismatch when a LAN join is refused.
 		case RET_SIMULATION_MISMATCH:
-			return TheGameText->FETCH_OR_SUBSTITUTE("LAN:SimulationProfileMismatch", L"All players must use the same simulation rate and compatible game builds.");
+			// UA build: also when the files of the match differ (UABattleFiles.h)
+			return UnicodeString(UA_T(L"\u0423 \u0432\u0430\u0441 \u0456 \u0432 \u0433\u043e\u0441\u043f\u043e\u0434\u0430\u0440\u044f \u043a\u0456\u043c\u043d\u0430\u0442\u0438 \u0440\u0456\u0437\u043d\u0456 \u0432\u0435\u0440\u0441\u0456\u0457 \u0433\u0440\u0438. \u041e\u043d\u043e\u0432\u0456\u0442\u044c \u0433\u0440\u0443 \u043e\u0431\u043e\u0454.", L"You and the host have different versions of the game. Both of you, please update."));
 		case RET_CRC_MISMATCH:
 			return TheGameText->fetch("LAN:ErrorCRCMismatch");
 		case RET_GAME_STARTED:
@@ -223,6 +226,7 @@ void LANAPI::OnGameStart()
 		pref.write();
 
 		m_isInLANMenu = FALSE;
+		UAFind_begun();
 
 		//m_currentGame->startGame(0);
 
@@ -548,7 +552,7 @@ void LANAPI::OnGameJoin( ReturnType ret, LANGameInfo *theGame )
 		options.format("NAT=%d", FirewallHelperClass::FIREWALL_TYPE_SIMPLE); // BGC: This is a LAN game, so there is no firewall.
 		RequestGameOptions( options, true );
 	}
-	else if (ret != RET_BUSY)
+	else if (ret != RET_BUSY && !UAFind_joinFailed())
 	{
 		/// @todo: re-enable lobby controls?  Error msgs?
 		UnicodeString title, body;

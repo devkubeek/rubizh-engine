@@ -55,6 +55,7 @@
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/PartitionManager.h"
+#include "GameLogic/UADoorway.h"
 #include "GameLogic/Weapon.h"
 
 
@@ -1001,6 +1002,22 @@ Bool OpenContain::isValidContainerFor(const Object* obj, Bool checkCapacity) con
 
 }
 
+/// UA build: a carrier with a rear door (bone UADOOR): first straight out through it, only then to his place, never through a side of the hull
+static Bool uaThroughDoor( const Object *carrier, const Coord3D& start, std::vector<Coord3D> *path )
+{
+	const Real CLEAR = 5.0f;		// behind the door
+	Coord3D door;
+	if (!carrier->isKindOf(KINDOF_VEHICLE) || !carrier->getSingleLogicalBonePosition("UADOOR", &door, nullptr))
+		return FALSE;
+	const Coord3D *way = carrier->getUnitDirectionVector2D();
+	const Real back = (start.x - door.x) * way->x + (start.y - door.y) * way->y + CLEAR;
+	Coord3D out = start;
+	out.x -= way->x * back;
+	out.y -= way->y * back;
+	path->push_back(out);
+	return TRUE;
+}
+
 // ------------------------------------------------------------------------------------------------
 /**
 	This new call is going to replace all game callings of removeFromContain.
@@ -1077,6 +1094,7 @@ void OpenContain::exitObjectViaDoor( Object *exitObj, ExitDoorType exitDoor )
 		// Per JohnA: We need to set our layer to match our transports layer, or we'll try to pick a spot
 		// on the ground.
 		exitObj->setLayer( me->getLayer() );
+		UADoorway_left( exitObj, me );
 		///< @todo This really should be automatically wrapped up in an activation sequence	for objects in general
 		// tell the AI about it
 		AIUpdateInterface *ai = exitObj->getAI();
@@ -1096,6 +1114,7 @@ void OpenContain::exitObjectViaDoor( Object *exitObj, ExitDoorType exitDoor )
 			TheAI->pathfinder()->adjustToPossibleDestination(exitObj, ai->getLocomotorSet(), &endPosition);
 		}
 		std::vector<Coord3D> exitPath;
+		const Bool uaDoor = uaThroughDoor( me, startPosition, &exitPath );
 		exitPath.push_back(endPosition);
 		exitPath.push_back(endPosition); // Do it twice, in case units stack up due to brief flying.  jba.
 		if (const Coord3D *rallyPoint = getRallyPoint()) {
@@ -1109,7 +1128,10 @@ void OpenContain::exitObjectViaDoor( Object *exitObj, ExitDoorType exitDoor )
 				physics->setAllowToFall(false);
 			}
 
-			ai->aiFollowPath( &exitPath, me, CMD_FROM_AI );
+			if (uaDoor)
+				ai->aiFollowExitProductionPath( &exitPath, me, CMD_FROM_AI );		// not round the man before him: that way leads through the side of the hull
+			else
+				ai->aiFollowPath( &exitPath, me, CMD_FROM_AI );
 
 			TheAI->pathfinder()->updateGoal(exitObj, &endPosition, TheTerrainLogic->getLayerForDestination(&endPosition));
 		}
@@ -1182,7 +1204,9 @@ void OpenContain::exitObjectInAHurry( Object *exitObj )
 		// Per JohnA: We need to set our layer to match our transports layer, or we'll try to pick a spot
 		// on the ground.
 		exitObj->setLayer( me->getLayer() );
+		UADoorway_left( exitObj, me );
 		std::vector<Coord3D> exitPath;
+		uaThroughDoor( me, startPosition, &exitPath );
 		exitPath.push_back(endPosition);
 		AIUpdateInterface *ai = exitObj->getAI();
 		AIUpdateInterface *myAi = me->getAI();

@@ -606,6 +606,25 @@ static AsciiString buildMapStringFilePath(const AsciiString &fname)
 	return AsciiString("map.str");
 }
 
+void MapCache::refreshNames()
+{
+	for (iterator it = begin(); it != end(); ++it)
+	{
+		MapMetaData &md = it->second;
+		if (md.m_nameLookupTag.isEmpty())
+			continue;
+		TheGameText->initMapStringFile(buildMapStringFilePath(md.m_fileName));
+		md.m_displayName = TheGameText->fetch(md.m_nameLookupTag);
+		if (md.m_numPlayers >= 2)
+		{
+			UnicodeString extension;
+			extension.format(L" (%d)", md.m_numPlayers);
+			md.m_displayName.concat(extension);
+		}
+		TheGameText->reset();
+	}
+}
+
 Bool MapCache::addMap(
 	const AsciiString &/*mapDir*/,
 	const AsciiString &fname,

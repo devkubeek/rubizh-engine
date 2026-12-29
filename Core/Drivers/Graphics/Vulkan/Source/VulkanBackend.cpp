@@ -2776,7 +2776,7 @@ bool VulkanBackend::initializeAdapter()
 
 	VkApplicationInfo appInfo = {};
 	appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-	appInfo.pApplicationName = "GeneralsX";
+	appInfo.pApplicationName = "RUBIZH";
 	appInfo.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
 	appInfo.pEngineName = "SAGE";
 	appInfo.engineVersion = VK_MAKE_VERSION(1, 0, 0);

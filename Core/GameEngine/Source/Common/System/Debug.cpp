@@ -202,9 +202,8 @@ static void TriggerMiniDump()
 #ifdef RTS_ENABLE_CRASHDUMP
 	if (TheMiniDumper && TheMiniDumper->IsInitialized())
 	{
-		// Create both minimal and full memory dumps
+		// UA build: only the small one. The full dump is 2 GB and keeps the player waiting for half a minute
 		TheMiniDumper->TriggerMiniDump(DumpType_Minimal);
-		TheMiniDumper->TriggerMiniDump(DumpType_Full);
 	}
 
 	MiniDumper::shutdownMiniDumper();
@@ -296,8 +295,9 @@ void ReleaseCrash(const char *reason)
 // crash error message changed again 8/22/03 M Lorenzen... made this message box modal to the system so it will appear on top of any task-modal windows, splash-screen, etc.
 	if (crashHandler == nullptr && !(TheGlobalData && TheGlobalData->m_headless))
 	{
-		::MessageBox(nullptr, "You have encountered a serious error.  Serious errors can be caused by many things including viruses, overheated hardware and hardware that does not meet the minimum specifications for the game. Please visit the forums at www.generals.ea.com for suggested courses of action or consult your manual for Technical Support contact information.",
-			"Technical Difficulties...",
+// UA build: our own words, and where the files are that help us
+		::MessageBoxW(nullptr, L"\u0413\u0440\u0430 \u0437\u0443\u043f\u0438\u043d\u0438\u043b\u0430\u0441\u044f \u0447\u0435\u0440\u0435\u0437 \u043f\u043e\u043c\u0438\u043b\u043a\u0443. \u041d\u0430\u0434\u0456\u0448\u043b\u0438 \u043d\u0430\u043c \u0444\u0430\u0439\u043b last_run.log \u0456 \u043f\u0430\u043f\u043a\u0443 user\\CrashDumps \u0437 %LOCALAPPDATA%\\RUBIZH.\n\nThe game stopped because of an error. Please send us the file last_run.log and the folder user\\CrashDumps from %LOCALAPPDATA%\\RUBIZH.",
+			L"RUBIZH",
 			MB_OK|MB_SYSTEMMODAL|MB_ICONERROR);
 	}
 

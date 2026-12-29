@@ -14,6 +14,12 @@ set(MINIAUDIO_DRIVER_SRC
     ${CMAKE_CURRENT_SOURCE_DIR}/Source/MiniAudioStream.cpp
 )
 
+if(NOT EMSCRIPTEN)
+    # UA build: the voice between friends
+    list(APPEND MINIAUDIO_DRIVER_SRC ${CMAKE_CURRENT_SOURCE_DIR}/Source/UATalkDriver.cpp)
+    target_link_libraries(corei_audio_driver_miniaudio_private INTERFACE opus)
+endif()
+
 if(RTS_BUILD_OPTION_FFMPEG AND NOT EMSCRIPTEN)
     list(APPEND MINIAUDIO_DRIVER_SRC
         ${CMAKE_CURRENT_SOURCE_DIR}/Include/MiniAudioMusicStream.h

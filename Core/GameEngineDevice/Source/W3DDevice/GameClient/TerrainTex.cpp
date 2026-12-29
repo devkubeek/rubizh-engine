@@ -131,7 +131,7 @@ int TerrainTextureClass::update(WorldHeightMap *htMap)
 		Int pixelBytes = 2;
 		for (tileNdx=0; tileNdx < htMap->m_numBitmapTiles; tileNdx++) {
 			TileData *pTile = htMap->getSourceTile(tileNdx);
-			if (!pTile) continue;
+			if (!pTile || !pTile->hasRGBDataForWidth(tilePixelExtent)) continue;
 			ICoord2D position = pTile->m_tileLocationInTexture;
 			if (position.x<=0) continue; // all real tile offsets start at 2.  jba.
 
@@ -152,14 +152,15 @@ int TerrainTextureClass::update(WorldHeightMap *htMap)
 				}
 			}
 		}
-		// Now draw the 4 pixel border around each tile class.
+		// Now draw the border around each tile class, 4 pixels for each tile of its width.
 		Int texClass;
 		for (texClass=0; texClass<htMap->m_numTextureClasses; texClass++) {
 			Int width = htMap->m_textureClasses[texClass].width;
 			ICoord2D origin = htMap->m_textureClasses[texClass].positionInTexture;
 			if (origin.x<=0) continue;
+			const Int border = width*TILE_OFFSET/2;
 			width *= TILE_PIXEL_EXTENT;
-			// Duplicate 4 columns of pixels before and after.
+			// Duplicate columns of pixels before and after.
 			Int j;
 			for (j=0; j<width; j++) {
 				Int row = origin.y+j;
@@ -169,25 +170,25 @@ int TerrainTextureClass::update(WorldHeightMap *htMap)
 				Int column = origin.x;
 				pBGRX += column*pixelBytes;
 				// copy before
-				memcpy(pBGRX-(4)*pixelBytes, pBGRX+(width-4)*pixelBytes, 4*pixelBytes);
+				memcpy(pBGRX-border*pixelBytes, pBGRX+(width-border)*pixelBytes, border*pixelBytes);
 				// copy after
-				memcpy(pBGRX+(width*pixelBytes), pBGRX, 4*pixelBytes);
+				memcpy(pBGRX+(width*pixelBytes), pBGRX, border*pixelBytes);
 			}
 
-			// Duplicate 4 rows of pixels before and after.
-			for (j=0; j<4; j++) {
+			// Duplicate rows of pixels before and after.
+			for (j=0; j<border; j++) {
 				// copy before.
 				Int row = origin.y-j-1;
 				UnsignedByte *pBGRX = ((UnsignedByte*)locked_rect.pBits) +
 							(row)*surface_desc.Width*pixelBytes;
-				UnsignedByte *target = pBGRX+(origin.x-4)*pixelBytes;
-				memcpy(target, target+width*surface_desc.Width*pixelBytes, (width+8)*pixelBytes);
+				UnsignedByte *target = pBGRX+(origin.x-border)*pixelBytes;
+				memcpy(target, target+width*surface_desc.Width*pixelBytes, (width+2*border)*pixelBytes);
 				// copy after.
 				row = origin.y+j;
 				pBGRX = ((UnsignedByte*)locked_rect.pBits) +
 							(row)*surface_desc.Width*pixelBytes;
-				target = pBGRX+(origin.x-4)*pixelBytes;
-				memcpy(target+width*surface_desc.Width*pixelBytes, target, (width+8)*pixelBytes);
+				target = pBGRX+(origin.x-border)*pixelBytes;
+				memcpy(target+width*surface_desc.Width*pixelBytes, target, (width+2*border)*pixelBytes);
 			}
 
 		}
@@ -802,7 +803,7 @@ int AlphaEdgeTextureClass::update(WorldHeightMap *htMap)
 		Int pixelBytes = 4;
 		for (tileNdx=0; tileNdx < htMap->m_numEdgeTiles; tileNdx++) {
 			TileData *pTile = htMap->getEdgeTile(tileNdx);
-			if (!pTile) continue;
+			if (!pTile || !pTile->hasRGBDataForWidth(tilePixelExtent)) continue;
 			ICoord2D position = pTile->m_tileLocationInTexture;
 			if (position.x<=0) continue; // all real edge offsets start at 4.  jba.
 			Int i,j;

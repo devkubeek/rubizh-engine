@@ -49,7 +49,9 @@
 #include "Common/ArchiveFile.h"
 #include "Common/ArchiveFileSystem.h"
 #include "Common/AsciiString.h"
+#include "Common/LocalFileSystem.h"
 #include "Common/PerfTimer.h"
+#include "WWLib/UAUsed.h"
 
 
 //----------------------------------------------------------------------------
@@ -113,6 +115,22 @@ ArchiveFileSystem::~ArchiveFileSystem()
 		delete file;
 		iter++;
 	}
+}
+
+UnsignedInt ArchiveFileSystem::uaArchiveSize(const Char *name) const
+{
+	for (ArchiveFileMap::const_iterator it = m_archiveFileMap.begin(); it != m_archiveFileMap.end(); ++it)
+	{
+		const char *path = it->first.str();
+		const char *plain = path;
+		for (const char *c = path; *c; ++c)
+			if (*c == '/' || *c == '\\')
+				plain = c + 1;
+		FileInfo info;
+		if (stricmp(plain, name) == 0 && TheLocalFileSystem->getFileInfo(it->first, &info))
+			return (UnsignedInt)info.sizeLow;
+	}
+	return 0;
 }
 
 void ArchiveFileSystem::loadIntoDirectoryTree(ArchiveFile *archiveFile, Bool overwrite)
@@ -306,6 +324,8 @@ File * ArchiveFileSystem::openFile(const Char *filename, Int access, FileInstanc
 	if (archive == nullptr)
 		return nullptr;
 
+	if (UAUsed::On)
+		UAUsed::file(archive->getName().str(), filename);
 	return archive->openFile(filename, access);
 }
 

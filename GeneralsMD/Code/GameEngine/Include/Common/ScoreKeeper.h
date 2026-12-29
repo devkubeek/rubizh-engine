@@ -84,6 +84,7 @@ public:
 	Int getTotalMoneyEarned() { return m_totalMoneyEarned; }
 	Int getTotalMoneySpent() { return m_totalMoneySpent; }
 	Int getTotalUnitsDestroyed();
+	Int uaUnitsDestroyedOf( Int player ) const { return player >= 0 && player < MAX_PLAYER_COUNT ? m_totalUnitsDestroyed[player] : 0; }	///< UA build: of this one player
 	Int getTotalUnitsBuilt() { return m_totalUnitsBuilt; }
 	Int getTotalUnitsLost() { return m_totalUnitsLost; }
 	Int getTotalBuildingsDestroyed();

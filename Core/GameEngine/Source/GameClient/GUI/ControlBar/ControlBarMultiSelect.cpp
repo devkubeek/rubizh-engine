@@ -288,6 +288,8 @@ void ControlBar::populateMultiSelect()
 	// set the portrait image
 	setPortraitByObject( portraitObj );
 
+	uaPackCommands();
+
 }
 
 //-------------------------------------------------------------------------------------------------

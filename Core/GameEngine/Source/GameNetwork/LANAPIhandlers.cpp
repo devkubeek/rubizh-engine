@@ -37,6 +37,7 @@
 #include "Common/QuotedPrintable.h"
 #include "Common/UserPreferences.h"
 #include "GameNetwork/LANAPI.h"
+#include "GameNetwork/UABattleFiles.h"
 #include "GameNetwork/LANAPICallbacks.h"
 #include "GameNetwork/LANInterfaceDevice.h"
 #include "GameClient/MapUtil.h"
@@ -170,6 +171,9 @@ void LANAPI::handleGameAnnounce( LANMessage *msg, UnsignedInt senderIP, Bool com
 			}
 			game->setCompatibleSimulation(compatibleSimulation);
 			Bool success = ParseGameOptionsString(game,AsciiString(msg->GameInfo.options));
+			// UA build: other files of the match are another version of the game
+			if (success && game->getBattleFiles() != UABattleFiles_id())
+				game->setCompatibleSimulation(FALSE);
 			game->setGameInProgress(msg->GameInfo.inProgress);
 			game->setIsDirectConnect(msg->GameInfo.isDirectConnect);
 			game->setLastHeard(timeGetTime());
@@ -196,6 +200,9 @@ void LANAPI::handleGameAnnounce( LANMessage *msg, UnsignedInt senderIP, Bool com
 		}
 		game->setCompatibleSimulation(compatibleSimulation);
 		Bool success = ParseGameOptionsString(game,AsciiString(msg->GameInfo.options));
+		// UA build: other files of the match are another version of the game
+		if (success && game->getBattleFiles() != UABattleFiles_id())
+			game->setCompatibleSimulation(FALSE);
 		game->setGameInProgress(msg->GameInfo.inProgress);
 		game->setIsDirectConnect(msg->GameInfo.isDirectConnect);
 		game->setLastHeard(timeGetTime());
@@ -377,6 +384,16 @@ void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP, Bool comp
 #if defined(RTS_DEBUG)
 			if (TheGlobalData->m_netMinPlayers > 0) {
 #endif
+			// UA build: a room of the newer kind refuses a guest with other files of the match, also one with an older game
+			if (UABattleFiles_id() != 0 && msg->GameToJoin.iniCRC != UABattleFiles_id())
+			{
+				fprintf(stderr, "[UA] a guest has other files of the match: %08X, here %08X\n", msg->GameToJoin.iniCRC, UABattleFiles_id());
+				reply.messageType = LANMessage::MSG_JOIN_DENY;
+				reply.GameNotJoined.reason = LANAPIInterface::RET_CRC_MISMATCH;
+				reply.GameNotJoined.gameIP = replyGameIP;
+				reply.GameNotJoined.playerIP = senderIP;
+				canJoin = false;
+			}
 // TheSuperHackers @todo Enable CRC checks!
 #if !RTS_ZEROHOUR
 			if (msg->GameToJoin.iniCRC != TheGlobalData->m_iniCRC ||

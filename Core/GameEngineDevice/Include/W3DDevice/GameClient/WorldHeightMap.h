@@ -195,6 +195,8 @@ protected:
 	Int m_drawWidthX;
 	Int m_drawHeightY;
 
+	Bool m_dropTiles = FALSE;			///< UA build: the pictures of the tiles go once the texture of the ground is painted
+
 	/// Tiles that hold the alpha channel info.
 	static TileData *m_alphaTiles[NUM_ALPHA_TILES];
 
@@ -340,6 +342,8 @@ public:  // Flat tile texture info.
 	TerrainTextureClass *getFlatTexture(Int xCell, Int yCell, Int cellWidth, Int pixelsPerCell);  //< generates and returns the terrain texture
 
 	static void setupAlphaTiles();
+	void dropLargeTiles();																		///< UA build: at once, for a map that is never drawn
+	void dropTilesWhenPainted() { m_dropTiles = TRUE; }				///< UA build: not for the map editor, it paints again
 	UnsignedByte *getPointerToTileData(Int xIndex, Int yIndex, Int width);
 	Bool getRawTileData(Short tileNdx, Int width, UnsignedByte *buffer, Int bufLen);
 	UnsignedByte *getRGBAlphaDataForWidth(Int width, TBlendTileInfo *pBlend);

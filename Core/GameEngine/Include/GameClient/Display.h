@@ -32,6 +32,7 @@
 #include "GameClient/Color.h"
 #include "GameClient/GameFont.h"
 #include "GameClient/View.h"
+#include "Common/GlobalData.h"
 
 enum ScreenshotFormat
 {
@@ -140,6 +141,8 @@ public:
 
 	virtual void step() {}; ///< Do one fixed time step
 	virtual void draw() override;																		///< Redraw the entire display
+	/// UA build: works out the ground in this light, a part of it in every picture; TRUE: all is ready and the next setTimeOfDay shows it at once. nullptr: stop
+	virtual Bool uaPrepareLight( const GlobalData::TerrainLighting *ground ) { return TRUE; }
 	virtual void setTimeOfDay( TimeOfDay tod ) = 0;								///< Set the time of day for this display
 	virtual void createLightPulse( const Coord3D *pos, const RGBColor *color, Real innerRadius,Real attenuationWidth,
 																 UnsignedInt increaseFrameTime, UnsignedInt decayFrameTime//, Bool donut = FALSE
@@ -158,6 +161,13 @@ public:
 	virtual void drawFillRect( Int startX, Int startY, Int width, Int height,
 														 UnsignedInt color ) = 0;
 
+	/// UA build: a filled triangle, corners in any order
+	virtual void uaDrawTriangle( const ICoord2D& a, const ICoord2D& b, const ICoord2D& c, UnsignedInt color ) {}
+
+	/// UA build: until the next call with cut = 0 everything drawn loses the four corners of this place, cut pixels along each edge
+	/// and with a smooth slope: a picture and all that lies on it then fit a frame with cut corners. Text is not touched
+	virtual void uaCutCorners( const IRegion2D& place, Real cut ) {}
+
 	/// Draw a percentage of a rectangle, much like a clock
 	virtual void drawRectClock(Int startX, Int startY, Int width, Int height, Int percent, UnsignedInt color) = 0;
 	virtual void drawRemainingRectClock(Int startX, Int startY, Int width, Int height, Int percent, UnsignedInt color) = 0;
@@ -165,6 +175,19 @@ public:
 	/// draw an image fit within the screen coordinates
 	virtual void drawImage( const Image *image, Int startX, Int startY,
 													Int endX, Int endY, Color color = 0xFFFFFFFF, DrawImageMode mode=DRAW_IMAGE_ALPHA) = 0;
+
+	/// UA build: an image stretched over a net of (cols + 1) x (rows + 1) points of the screen, row by row from the top left.
+	/// The points may lie between pixels and outside the screen: slow moves are smooth and the picture can sway
+	/// a large picture drawn small: the mean of several samples a pixel (pictures of the interface have no mip levels). Only for pictures without clear parts.
+	virtual void drawImageFine( const Image *image, Int startX, Int startY, Int endX, Int endY, DrawImageMode mode=DRAW_IMAGE_ALPHA ) { drawImage(image, startX, startY, endX, endY, 0xFFFFFFFF, mode); }
+	virtual void drawImageMesh( const Image *image, Int cols, Int rows, const Coord2D *points, Color color = 0xFFFFFFFF, DrawImageMode mode=DRAW_IMAGE_ALPHA ) { }
+
+	/// UA build: the picture as it is drawn so far stays on the graphics card, in one of UA_KEPT places. FALSE: it could not be kept
+	enum { UA_KEPT = 3 };
+	virtual Bool uaKeep( Int place ) { return FALSE; }
+	/// a part of a kept picture where it was, mixed with what is there now: share 1 = only the kept one. FALSE: there is none
+	virtual Bool uaPutKept( Int place, Int x0, Int y0, Int x1, Int y1, Real share = 1.0f ) { return FALSE; }
+	virtual void uaDropKept() { }
 
 	/// draw a video buffer fit within the screen coordinates
 	virtual void drawScaledVideoBuffer( VideoBuffer *buffer, VideoStreamInterface *stream ) = 0;
@@ -187,6 +210,11 @@ public:
 #if defined(RTS_DEBUG)
 	virtual void dumpModelAssets(const char *path) = 0;	///< dump all used models/textures to a file.
 #endif
+	/// UA build: make what the first minutes of a match need while the load screen is up. progress gets 0..1 and draws the load screen.
+	/// scene: the world is complete and can be drawn below the load screen
+	typedef void (*WarmUpProgress)( Real done );
+	virtual void warmUp( Bool scene, WarmUpProgress progress ) { }
+
 	virtual void preloadModelAssets( AsciiString model ) = 0;	///< preload model asset
 	virtual void preloadTextureAssets( AsciiString texture ) = 0;	///< preload texture asset
 

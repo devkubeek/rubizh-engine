@@ -143,6 +143,8 @@ public:
 		to choose weapons.)
 	*/
 	virtual Real estimateDamage( DamageInfoInput& damageInfo ) const = 0;
+	virtual void uaSetHealthShare( Real share ) { }												///< UA build: health of the level of the army, 1 = as in the rules
+	virtual Real uaArmourOnly( DamageType type, Real amount ) const { return amount; }		///< UA build, display: what comes through the armour alone
 
 	virtual Real getHealth() const = 0;													///< get current health
 

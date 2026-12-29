@@ -44,10 +44,12 @@
 #include "Common/RandomValue.h"
 #include "Common/GlobalData.h"
 #include "Common/GameLOD.h"
+#include "GameClient/UAShots.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/GameClient.h"
 #include "GameClient/ParticleSys.h"
 #include "GameClient/RayEffect.h"
+#include "W3DDevice/GameClient/UAAfterimage.h"
 #include "W3DDevice/GameClient/W3DAssetManager.h"
 #include "W3DDevice/GameClient/W3DGameClient.h"
 #include "W3DDevice/GameClient/W3DStatusCircle.h"
@@ -70,7 +72,7 @@ W3DGameClient::W3DGameClient()
 //-------------------------------------------------------------------------------------------------
 W3DGameClient::~W3DGameClient()
 {
-
+	UAAfterimage_clear();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -104,6 +106,7 @@ void W3DGameClient::reset()
 
 	// call base class
 	GameClient::reset();
+	UAAfterimage_clear();
 
 }
 
@@ -131,12 +134,16 @@ Drawable *W3DGameClient::friend_createDrawable( const ThingTemplate *tmplate,
 
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
+void uaEarthFlies( const Coord3D &pos, Real radius, Int kind );	// W3DDisplay.cpp
+
 void W3DGameClient::addScorch(const Coord3D *pos, Real radius, Scorches type)
 {
 	if (TheTerrainRenderObject)
 	{
 		Vector3 loc(pos->x, pos->y, pos->z);
 		TheTerrainRenderObject->addScorch(loc, radius, type);
+		if (*UAFXList_playing())		// every effect that burns the ground is an explosion on it; the marks of a loaded match are old ones
+			uaEarthFlies(*pos, radius, -1);
 	}
 }
 

@@ -36,9 +36,11 @@
 
 #include <windows.h>
 
+#include "Common/UASpike.h"
 #include "Common/crc.h"
 #include "Common/CRCDebug.h"
 #include "Common/GameState.h"
+#include "Common/FramePacer.h"
 #include "Common/GlobalData.h"
 #include "Common/PerfTimer.h"
 #include "Common/RandomValue.h"
@@ -50,14 +52,33 @@
 #include "GameClient/Drawable.h"
 #include "GameClient/FXList.h"
 #include "GameClient/Shadow.h"
+#include "GameLogic/UAMenSize.h"
+#include "GameLogic/UABlast.h"
+#include "GameLogic/UACover.h"
+#if __has_include("GameLogic/UADig.h")
+#include "GameLogic/UADig.h"		// trenches the infantry digs
+#include "GameLogic/UADoorway.h"
+#define UA_HAS_DIG
+#endif
 #include "GameLogic/GameLogic.h"		// for real-time frame
+#include "GameLogic/TerrainLogic.h"
 #include "GameLogic/Object.h"
+#include "GameLogic/Weapon.h"		// UA build: volley launcher
 #include "GameLogic/WeaponSet.h"
 #include "GameLogic/FPUControl.h"
 #include "GameLogic/Module/AIUpdate.h"
+#include "GameLogic/Module/ContainModule.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
 #include "W3DDevice/GameClient/BaseHeightMap.h"
+#include "GameClient/UASkin.h"
 #include "W3DDevice/GameClient/Module/W3DModelDraw.h"
+#include "W3DDevice/GameClient/UAAfterimage.h"
+#include "W3DDevice/GameClient/UALimbs.h"
+#include "W3DDevice/GameClient/UADigDraw.h"
+#include "W3DDevice/GameClient/UARotors.h"
+#include "W3DDevice/GameClient/UATourniquetDraw.h"
+#include "W3DDevice/GameClient/UABaseLife.h"
+#include "W3DDevice/GameClient/UASway.h"
 #include "W3DDevice/GameClient/W3DAssetManager.h"
 #include "W3DDevice/GameClient/W3DDisplay.h"
 #include "W3DDevice/GameClient/W3DScene.h"
@@ -65,6 +86,9 @@
 #include "W3DDevice/GameClient/W3DShadow.h"
 #include "W3DDevice/GameClient/W3DTerrainTracks.h"
 #include "W3DDevice/GameClient/WorldHeightMap.h"
+#include <algorithm>
+#include "WW3D2/mesh.h"
+#include "WW3D2/meshmdl.h"
 #include "WW3D2/hanim.h"
 #include "WW3D2/hlod.h"
 #include "WW3D2/rendobj.h"
@@ -86,6 +110,7 @@ static inline Bool isValidTimeToCalcLogicStuff()
 
 #if defined(DEBUG_CRC) && defined(RTS_DEBUG)
 #include <cstdarg>
+#include <map>
 class LogClass
 {
 public:
@@ -672,6 +697,12 @@ void ModelConditionInfo::validateCachedBones(RenderObjClass* robj, Real scale) c
 		animToUse = nullptr;
 	}
 
+	// UA build: these places are for the rules of the match, so they are those of the model as it is made, whoever asks first (UAMenSize.h)
+	HTreeClass *uaTree = const_cast<HTreeClass *>(robj->Get_HTree());
+	const Real uaSize = uaTree ? uaTree->UA_Get_Size() : 1.0f;
+	if (uaTree)
+		uaTree->UA_Set_Size(1.0f);
+
 	Matrix3D tmp(true);
 	tmp.Scale(scale);
 	robj->Set_Transform(tmp);					// set to identity transform
@@ -691,6 +722,7 @@ void ModelConditionInfo::validateCachedBones(RenderObjClass* robj, Real scale) c
 			//}
 		}
 	}
+	doSingleBoneName(robj, "UADOOR", m_pristineBones);		// UA build: rear opening of a carrier, see UADoorway.h
 	for (std::vector<AsciiString>::const_iterator it = m_publicBones.begin(); it != m_publicBones.end(); ++it)
 	{
 		if (!doSingleBoneName(robj, *it, m_pristineBones))
@@ -704,6 +736,8 @@ void ModelConditionInfo::validateCachedBones(RenderObjClass* robj, Real scale) c
 		//}
 	}
 
+	if (uaTree)
+		uaTree->UA_Set_Size(uaSize);
 	robj->Set_Transform(originalTransform);			// restore previous transform
 	if (curAnim != nullptr)
 	{
@@ -1078,6 +1112,7 @@ void W3DModelDrawModuleData::validateStuffForTimeAndWeather(const Drawable* draw
 		return;
 
 	m_validated |= mode;
+	UASpike spike("late: animations and bones of a new thing", 4.0);
 
 	ModelConditionVector::iterator c_it = m_conditionStates.begin();
 	for (; c_it != m_conditionStates.end(); ++c_it)
@@ -1213,6 +1248,8 @@ void W3DModelDrawModuleData::buildFieldParse(MultiIniFieldParse& p)
 		{ "ParticlesAttachedToAnimatedBones",	INI::parseBool, nullptr, offsetof(W3DModelDrawModuleData, m_particlesAttachedToAnimatedBones) },
 		{ "MinLODRequired",		INI::parseStaticGameLODLevel,	nullptr,	offsetof(W3DModelDrawModuleData, m_minLODRequired) },
 		{ "ProjectileBoneFeedbackEnabledSlots", INI::parseBitString32, TheWeaponSlotTypeNames, offsetof(W3DModelDrawModuleData, m_projectileBoneFeedbackEnabledSlots) },
+		{ "VolleyLauncher", INI::parseBool, nullptr, offsetof(W3DModelDrawModuleData, m_uaVolleyLauncher) },	// UA build
+		{ "VolleyReloadPitch", INI::parseAngleReal, nullptr, offsetof(W3DModelDrawModuleData, m_uaReloadPitch) },
 		{ "DefaultConditionState", W3DModelDrawModuleData::parseConditionState, (void*)PARSE_DEFAULT, 0 },
 		{ "ConditionState", W3DModelDrawModuleData::parseConditionState, (void*)PARSE_NORMAL, 0 },
 		{ "AliasConditionState", W3DModelDrawModuleData::parseConditionState, (void*)PARSE_ALIAS, 0 },
@@ -1763,6 +1800,7 @@ W3DModelDraw::W3DModelDraw(Thing *thing, const ModuleData* moduleData) : DrawMod
 			  m_hexColor = obj->getNightIndicatorColor();
 		  else
 			  m_hexColor = obj->getIndicatorColor();
+		  m_hexColor = UASkin_color(m_hexColor, UASkin_of(obj));	// UA build: the look of the army
 	  }
 
     // THE VAST MAJORITY OF THESE SHOULD BE TRUE
@@ -1796,7 +1834,180 @@ W3DModelDraw::~W3DModelDraw()
 	}
 
 	uaDropCage();
+	uaDropJammer();
+	if (m_uaSpade && W3DDisplay::m_3DScene)
+		W3DDisplay::m_3DScene->Remove_Render_Object(m_uaSpade);
+	REF_PTR_RELEASE(m_uaSpade);
+	UARotors_free(m_uaRotors);
+	UABaseLife_free(m_uaBaseLife);
+	UASway_free(m_uaSway);
 	nukeCurrentRender(nullptr);
+}
+
+/// UA build: a building with an animation of its own work (AnimationMode = MANUAL) shows the stage it has reached, first picture = nothing done, last = ready
+void W3DModelDraw::uaUpdateStages()
+{
+	if (!m_renderObject || m_curState == nullptr || m_curState->m_mode != RenderObjClass::ANIM_MODE_MANUAL || !(m_curState->m_flags & (1<<ADJUST_HEIGHT_BY_CONSTRUCTION_PERCENT)))
+		return;
+	HAnimClass *work = m_renderObject->Peek_Animation();
+	const Object *obj = getDrawable()->getObject();
+	if (!work || !obj)
+		return;
+	const Real percent = obj->getConstructionPercent();
+	if (obj->getStatusBits().test(OBJECT_STATUS_SOLD))
+	{
+		const GeometryInfo &size = obj->getGeometryInfo();
+		if (m_uaStages.sale.empty() || percent > 99.0f)
+			m_uaSaleDust = TRUE;
+		else if (m_uaSaleDust)
+		{
+			// it goes down in dust along its walls; no fire and no bang, nobody shall take it for destroyed
+			m_uaSaleDust = FALSE;
+			const ParticleSystemTemplate *dust = TheParticleSystemManager->findTemplate("UA_BuildingDustSmall");
+			const Real a = size.getMajorRadius() * 0.9f, b = (size.getGeomType() == GEOMETRY_BOX ? size.getMinorRadius() : size.getMajorRadius()) * 0.9f;
+			const Real c = Cos(obj->getOrientation()), n = Sin(obj->getOrientation());
+			const Int count = min(12, max(5, REAL_TO_INT((a + b) / 14.0f)));
+			for (Int i = 0; dust && i < count; ++i)
+				if (ParticleSystem *cloud = TheParticleSystemManager->createParticleSystem(dust))
+				{
+					const Real way = 2.0f * PI * i / count, x = a * Cos(way), y = b * Sin(way);
+					Coord3D at = *obj->getPosition();
+					at.x += x * c - y * n;
+					at.y += x * n + y * c;
+					at.z += 3.0f;
+					cloud->setPosition(&at);
+				}
+		}
+		UAStages_sell(m_uaStages, m_renderObject, work, max(0.0f, min(percent, 100.0f)), size.getMaxHeightAbovePosition(), WW3D::Get_Logic_Time_Milliseconds());
+		return;
+	}
+	UAStages_show(m_uaStages, m_renderObject, work, percent < 0.0f ? 100.0f : min(percent, 100.0f), WW3D::Get_Logic_Time_Milliseconds());
+}
+
+/// UA build: rotors of helicopters and propellers of aircraft: full speed in the air, slow down after a while on the ground
+void W3DModelDraw::uaUpdateRotors()
+{
+	if (!m_renderObject || !getDrawable()->isKindOf(KINDOF_AIRCRAFT))
+		return;
+	const UnsignedInt now = WW3D::Get_Logic_Time_Milliseconds();
+	const Real seconds = m_uaRotorsAt && now > m_uaRotorsAt ? (now - m_uaRotorsAt) * 0.001f : 0.0f;
+	if (!m_uaRotorsAt)
+		m_uaRotorsIdle = 99.0f;		// fresh from the factory: it stands and has to start first
+	m_uaRotorsAt = now;
+	Real run = 1.0f;
+	if (const Object *obj = getDrawable()->getObject())
+	{
+		const PhysicsBehavior *physics = obj->getPhysics();
+		const Bool lies = (getDrawable()->getModelConditionFlags().test(MODELCONDITION_DEPLOYED) && obj->getHeightAboveTerrain() < 10.0f)
+			|| (obj->getHeightAboveTerrain() < 2.0f && !(physics && physics->getVelocityMagnitude() > 0.1f));
+		if (obj->isEffectivelyDead())
+			run = 0.45f;		// it falls out of the sky with what is left of the turn
+		else if (lies)
+		{
+			m_uaRotorsIdle += seconds;
+			if (m_uaRotorsIdle > 2.0f)
+				run = 0.0f;
+		}
+		else
+			m_uaRotorsIdle = 0.0f;
+	}
+	UARotors_turn(m_uaRotors, m_renderObject, run, seconds);
+}
+
+/// UA build: a vehicle rocks on its springs when it starts, brakes, turns or fires; what hangs on a bone of another module goes with that one
+void W3DModelDraw::uaRock( Matrix3D& place )
+{
+	const Object *obj = getDrawable()->getObject();
+	if (!obj || !getDrawable()->isKindOf(KINDOF_VEHICLE) || getDrawable()->isKindOf(KINDOF_AIRCRAFT) || getW3DModelDrawModuleData()->m_attachToDrawableBone.isNotEmpty())
+		return;
+	const PhysicsBehavior *physics = obj->getPhysics();
+	if (!physics)
+		return;
+	const UnsignedInt now = WW3D::Get_Logic_Time_Milliseconds(), frame = TheGameLogic->getFrame();
+	m_uaSwaySeconds = m_uaSwayAt && now > m_uaSwayAt ? (now - m_uaSwayAt) * 0.001f : 0.0f;
+	m_uaSwayAt = now;
+	if (frame != m_uaSwayFrame)
+	{
+		// how the speed changed since the last look, smoothed: the logic changes it in jerks
+		const Coord3D *v = physics->getVelocity();
+		const Vector3 speed(v->x, v->y, 0.0f);
+		const UnsignedInt gone = frame - m_uaSwayFrame;
+		Vector3 push(0, 0, 0);
+		if (gone < LOGICFRAMES_PER_SECOND && obj->getHeightAboveTerrain() < 6.0f && !obj->isEffectivelyDead())
+			push = (speed - m_uaSwaySpeed) * ((Real)LOGICFRAMES_PER_SECOND * LOGICFRAMES_PER_SECOND / gone);
+		// a kink of the slope, a crater, the end of a jump: the tracks follow the ground, the hull comes after
+		Vector3 ground(0, 0, 0), goes(0, 0, 0);
+		if (getDrawable()->uaGround(&ground.X, &ground.Y, &ground.Z) && gone <= 4 && !obj->isEffectivelyDead())
+		{
+			goes = (ground - m_uaSwayGround) * ((Real)LOGICFRAMES_PER_SECOND / gone);
+			if (goes.Length2() < sqr(80.0f))		// more: it was put somewhere else
+				UASway_jolt(m_uaSway, goes.X - m_uaSwayGoes.X, m_uaSwayGoes.Y - goes.Y, goes.Z - m_uaSwayGoes.Z);
+			else
+				goes.Set(0, 0, 0);
+		}
+		m_uaSwayGround = ground;
+		m_uaSwayGoes = goes;
+		m_uaSwaySpeed = speed;
+		m_uaSwayFrame = frame;
+		const Coord3D *ahead = getDrawable()->getUnitDirectionVector2D();
+		m_uaSwayPush = m_uaSwayPush * 0.6f + Vector3(push.X * ahead->x + push.Y * ahead->y, -push.X * ahead->y + push.Y * ahead->x, 0.0f) * 0.4f;
+	}
+	UASway_rock(m_uaSway, m_renderObject, place, m_uaSwayPush, m_uaSwaySeconds);
+	// somebody got in or out: the doors open for a moment
+	if (const ContainModuleInterface *inside = obj->getContain())
+	{
+		const Int riders = inside->getContainCount();
+		if (m_uaRiders >= 0 && riders != m_uaRiders)
+			m_uaDoorsShut = now + 1600;
+		m_uaRiders = riders;
+		UASway_doors(m_uaSway, m_renderObject, now < m_uaDoorsShut && !obj->isEffectivelyDead(), m_uaSwaySeconds);
+	}
+}
+
+/// UA build: the aerials, after hull and turret have their place; from far away nobody sees them
+void W3DModelDraw::uaUpdateWhips()
+{
+	if (!m_uaSway || !m_renderObject)
+		return;
+	const Real SEEN = 500.0f;
+	const Coord3D eye = TheTacticalView->get3DCameraPosition();
+	const Vector3 at = m_renderObject->Get_Position();
+	UASway_whips(m_uaSway, m_renderObject, sqr(eye.x - at.X) + sqr(eye.y - at.Y) + sqr(eye.z - at.Z) < SEEN * SEEN, m_uaSwaySeconds);
+}
+
+/// UA build: a gun that slides back in its mount pushes the whole vehicle; the quick shots of a small one hardly do
+void W3DModelDraw::uaShotRocks( Int fxBone )
+{
+	if (!m_uaSway || !m_renderObject)
+		return;
+	const UnsignedInt frame = TheGameLogic->getFrame();
+	const Real rest = min(1.0f, (frame - m_uaSwayShot) / (1.5f * LOGICFRAMES_PER_SECOND));
+	m_uaSwayShot = frame;
+	Vector3 back;
+	Matrix3D::Inverse_Rotate_Vector(m_renderObject->Get_Transform(), -m_renderObject->Get_Bone_Transform(fxBone).Get_X_Vector(), &back);
+	UASway_shot(m_uaSway, back, 0.08f + 0.92f * rest * rest);
+}
+
+/// UA build: cranes, vents and nets of a base: at work while the building is whole and has power. Called only for what is in the picture
+void W3DModelDraw::uaUpdateBaseLife()
+{
+	if (!m_renderObject || !getDrawable()->isKindOf(KINDOF_STRUCTURE))
+		return;
+	Bool works = TRUE;
+	const Object *obj = getDrawable()->getObject();
+	if (obj)
+	{
+		if (obj->getStatusBits().test(OBJECT_STATUS_UNDER_CONSTRUCTION) || obj->getStatusBits().test(OBJECT_STATUS_SOLD))
+			return;		// UAStages has the model
+		const BodyModuleInterface *body = obj->getBodyModule();
+		const Player *owner = obj->getControllingPlayer();
+		works = !obj->isEffectivelyDead() && !obj->isDisabled() && (!body || body->getDamageState() == BODY_PRISTINE)
+			&& (obj->isKindOf(KINDOF_FS_POWER) || !owner || owner->getEnergy()->hasSufficientPower());		// the power plant goes on, the others starve
+	}
+	const UnsignedInt now = WW3D::Get_Logic_Time_Milliseconds();
+	const Real seconds = m_uaBaseLifeAt && now > m_uaBaseLifeAt ? (now - m_uaBaseLifeAt) * 0.001f : 0.0f;
+	m_uaBaseLifeAt = now;
+	UABaseLife_move(m_uaBaseLife, m_renderObject, works, seconds, obj ? (UnsignedInt)obj->getID() : 0);
 }
 
 // UA build: the cage against drones from the shop (UACage.cpp) sits on the turret and turns with it --------------------------------
@@ -1809,46 +2020,257 @@ void W3DModelDraw::uaDropCage()
 	REF_PTR_RELEASE(m_uaCage);
 }
 
+// Every machine has a cage of its own shape (tools/vehicles/cagefit.py): UC_<model> hangs on its turret, UH_<model> stands on its hull.
+// Without either the old one, UA_TankCage, is stretched over the turret.
+enum UACageKind { UACAGE_NONE, UACAGE_OLD, UACAGE_TURRET, UACAGE_HULL };
+
+static UACageKind uaCageOf(const AsciiString& model)
+{
+	static std::map<AsciiString, UACageKind> known;		// asked once a model: a file that is missing is looked for on the disk every time
+	const std::map<AsciiString, UACageKind>::const_iterator it = known.find(model);
+	if (it != known.end())
+		return it->second;
+	UACageKind kind = UACAGE_OLD;
+	for (Int i = 0; i < 2 && kind == UACAGE_OLD; ++i)
+	{
+		AsciiString name;
+		name.format("%s_%s", i == 0 ? "UC" : "UH", model.str());
+		RenderObjClass *cage = W3DDisplay::m_assetManager->Create_Render_Obj(name.str(), 1.0f, 0);
+		if (cage)
+			kind = i == 0 ? UACAGE_TURRET : UACAGE_HULL;
+		REF_PTR_RELEASE(cage);
+	}
+	known[model] = kind;
+	return kind;
+}
+
+Int W3DModelDraw::uaTurretBone()
+{
+	if (m_uaTurretOf == m_renderObject && m_uaTurretIn == m_curState)
+		return m_uaTurret;
+	m_uaTurretOf = m_renderObject;
+	m_uaTurretIn = m_curState;
+	Int bone = 0;
+	const NameKeyType key = m_curState->m_turrets[0].m_turretAngleNameKey;
+	if (key != NAMEKEY_INVALID)
+		bone = m_renderObject->Get_Bone_Index(KEYNAME(key).str());
+	if (bone == 0)
+		bone = m_renderObject->Get_Bone_Index("TURRET");
+	if (bone == 0)
+		bone = m_renderObject->Get_Bone_Index("TURRET01");
+	if (m_renderObject->Get_Bone_Index("POST01") != 0)	// a pickup: its turret is a man at a gun, a roof would go through him
+		bone = 0;
+	m_uaTurret = bone;
+	return bone;
+}
+
 void W3DModelDraw::uaUpdateCage()
 {
 	const Object *obj = getDrawable()->getObject();
-	Int bone = 0;
-	if (m_renderObject && m_curState && obj && obj->uaHasCage())
-	{
-		const NameKeyType key = m_curState->m_turrets[0].m_turretAngleNameKey;
-		if (key != NAMEKEY_INVALID)
-			bone = m_renderObject->Get_Bone_Index(KEYNAME(key).str());
-		if (bone == 0)
-			bone = m_renderObject->Get_Bone_Index("TURRET");
-		if (bone == 0)
-			bone = m_renderObject->Get_Bone_Index("TURRET01");
-	}
-	if (!m_renderObject || !obj || !obj->uaHasCage() || obj->isEffectivelyDead() || bone == 0)
+	if (!m_renderObject || !m_curState || !obj || !obj->uaHasCage() || obj->isEffectivelyDead())
 	{
 		uaDropCage();
 		return;
 	}
-	if (!m_uaCage)
+	const AsciiString& model = m_curState->m_modelName;
+	UACageKind kind = uaCageOf(model);
+	const Int bone = uaTurretBone();
+	if (bone == 0 && kind != UACAGE_HULL)
+		kind = UACAGE_NONE;
+	if (kind == UACAGE_NONE)
 	{
-		const Real size = max(0.7f, obj->getGeometryInfo().getMajorRadius() / 15.0f);
-		m_uaCage = W3DDisplay::m_assetManager->Create_Render_Obj("UA_TankCage", size, 0);
-		if (!m_uaCage)
-			return;
-		m_uaCage->Set_Collision_Type(0);
-		if (W3DDisplay::m_3DScene)
-			W3DDisplay::m_3DScene->Add_Render_Object(m_uaCage);
-		m_uaCage->Set_User_Data(getDrawable()->getDrawableInfo());
+		uaDropCage();
+		return;
 	}
-	// over the turret, as high as the machine is
-	const Matrix3D& turret = m_renderObject->Get_Bone_Transform(bone);
+	if (m_uaCageOn != m_renderObject || m_uaCageIn != m_curState || !m_uaCage)
+	{
+		// an upgrade can change the model: then its cage changes too
+		AsciiString name("UA_TankCage");
+		if (kind == UACAGE_TURRET || kind == UACAGE_HULL)
+			name.format("%s_%s", kind == UACAGE_TURRET ? "UC" : "UH", model.str());
+		const char *have = m_uaCage ? m_uaCage->Get_Name() : "";
+		if (strrchr(have, '#'))		// a scaled one is called #colour!scale!#name
+			have = strrchr(have, '#') + 1;
+		if (m_uaCage && name.compareNoCase(have) != 0)
+			uaDropCage();
+		if (!m_uaCage)
+		{
+			const Real size = kind == UACAGE_OLD ? max(0.7f, obj->getGeometryInfo().getMajorRadius() / 15.0f) : getDrawable()->getScale();
+			m_uaCage = W3DDisplay::m_assetManager->Create_Render_Obj(name.str(), size, 0);
+			if (!m_uaCage)
+				return;
+			m_uaCage->Set_Collision_Type(0);
+			if (W3DDisplay::m_3DScene)
+				W3DDisplay::m_3DScene->Add_Render_Object(m_uaCage);
+			m_uaCage->Set_User_Data(getDrawable()->getDrawableInfo());
+		}
+		m_uaCageOn = m_renderObject;
+		m_uaCageIn = m_curState;
+	}
 	const Matrix3D& body = m_renderObject->Get_Transform();
-	const Vector3 up = body.Get_Z_Vector();
-	const Real have = Vector3::Dot_Product(turret.Get_Translation() - body.Get_Translation(), up);
-	const Real top = max(obj->getGeometryInfo().getMaxHeightAbovePosition() * 1.12f, have + 4.0f);
-	Matrix3D at = turret;
-	at.Set_Translation(turret.Get_Translation() + up * (top - have));
+	Matrix3D at = kind == UACAGE_HULL ? body : m_renderObject->Get_Bone_Transform(bone);
+	if (kind == UACAGE_OLD)
+	{
+		// over the turret, as high as the machine is
+		const Vector3 up = body.Get_Z_Vector();
+		const Real high = Vector3::Dot_Product(at.Get_Translation() - body.Get_Translation(), up);
+		const Real top = max(obj->getGeometryInfo().getMaxHeightAbovePosition() * 1.12f, high + 4.0f);
+		at.Set_Translation(at.Get_Translation() + up * (top - high));
+	}
 	m_uaCage->Set_Transform(at);
 	m_uaCage->Set_Hidden(getDrawable()->isDrawableEffectivelyHidden() || m_fullyObscuredByShroud);
+}
+
+// UA build: the jammer from the shop (UAJammer.cpp) stands at the back of the turret, or of the hull without one -------------------
+void W3DModelDraw::uaDropJammer()
+{
+	if (!m_uaJammer)
+		return;
+	if (W3DDisplay::m_3DScene)
+		W3DDisplay::m_3DScene->Remove_Render_Object(m_uaJammer);
+	REF_PTR_RELEASE(m_uaJammer);
+}
+
+/// UA build: a man who digs holds a spade. The clip carries it on the pivot MUZZLE01, which holds nothing else then.
+void W3DModelDraw::uaUpdateSpade()
+{
+	const Bool digs = m_uaPost == 1 && m_renderObject && m_curState && m_whichAnimInCurState != -1 &&
+		m_curState->m_animations[m_whichAnimInCurState].isIdleAnim();
+	if (!digs)
+	{
+		if (m_uaSpade)
+			m_uaSpade->Set_Hidden(true);
+		return;
+	}
+	if (!m_uaSpade)
+	{
+		m_uaSpade = W3DDisplay::m_assetManager->Create_Render_Obj("UA_Spade");
+		if (!m_uaSpade)
+			return;
+		m_uaSpade->Set_Collision_Type(0);
+		if (W3DDisplay::m_3DScene)
+			W3DDisplay::m_3DScene->Add_Render_Object(m_uaSpade);
+		m_uaSpade->Set_User_Data(getDrawable()->getDrawableInfo());
+	}
+	if (m_renderObject->Class_ID() == RenderObjClass::CLASSID_HLOD && !m_fullyObscuredByShroud)
+	{
+		float frame = 0.0f, faster;
+		int frames, mode;
+		((HLodClass*)m_renderObject)->Peek_Animation_And_Info(frame, frames, mode, faster);
+		UADigDraw_throw(getDrawable()->getObject(), m_uaSpadeAt, frame);
+		m_uaSpadeAt = frame;
+	}
+	const Int bone = m_renderObject->Get_Bone_Index("MUZZLE01");
+	if (bone != 0)
+		m_uaSpade->Set_Transform(m_renderObject->Get_Bone_Transform(bone));
+	m_uaSpade->Set_Hidden(bone == 0 || getDrawable()->isDrawableEffectivelyHidden() || m_fullyObscuredByShroud);
+}
+
+void W3DModelDraw::uaUpdateJammer()
+{
+	const Object *obj = getDrawable()->getObject();
+	if (!m_renderObject || !m_curState || !obj || !obj->uaHasJammer() || obj->isEffectivelyDead())
+	{
+		uaDropJammer();
+		return;
+	}
+	const Real radius = obj->getGeometryInfo().getMajorRadius();
+	if (!m_uaJammer)
+	{
+		const Real size = min(1.2f, max(0.7f, radius / 15.0f));
+		// painted like the machines of its army: UA_J_<side> (tools/jammer/jammer.py), else the plain olive one
+		char name[16];
+		snprintf(name, sizeof(name), "UA_J_%s", obj->getTemplate()->getDefaultOwningSide().str());
+		m_uaJammer = W3DDisplay::m_assetManager->Create_Render_Obj(name, size, 0);
+		if (!m_uaJammer)
+			m_uaJammer = W3DDisplay::m_assetManager->Create_Render_Obj("UA_TankJammer", size, 0);
+		if (!m_uaJammer)
+			return;
+		m_uaJammer->Set_Collision_Type(0);
+		if (W3DDisplay::m_3DScene)
+			W3DDisplay::m_3DScene->Add_Render_Object(m_uaJammer);
+		m_uaJammer->Set_User_Data(getDrawable()->getDrawableInfo());
+		m_uaJammerUnder = nullptr;
+	}
+	const Int bone = uaTurretBone();
+	const Matrix3D& body = m_renderObject->Get_Transform();
+	const Matrix3D& on = bone != 0 ? m_renderObject->Get_Bone_Transform(bone) : body;
+	const Vector3 up = body.Get_Z_Vector();
+	const Vector3 place = on.Get_Translation() - on.Get_X_Vector() * (radius * 0.3f);
+	// how high the roof is at that place: looked up in the triangles once, again when the model or the cage changes.
+	// On a machine with a bought cage it stands on top of the cage (its slats have gaps, so no triangles there: the box of it).
+	if (m_uaJammerUnder != m_renderObject || m_uaJammerCage != (m_uaCage != nullptr))
+	{
+		m_uaJammerUnder = m_renderObject;
+		m_uaJammerCage = m_uaCage != nullptr;
+		m_uaJammerUp = uaRoofAt(place - body.Get_Translation(), radius * 0.18f, obj->getGeometryInfo().getMaxHeightAbovePosition());
+		if (m_uaCage)
+		{
+			const AABoxClass box = m_uaCage->Get_Bounding_Box();
+			m_uaJammerUp = max(m_uaJammerUp, box.Center.Z + box.Extent.Z - body.Get_Translation().Z);
+		}
+	}
+	const Real have = Vector3::Dot_Product(place - body.Get_Translation(), up);
+	Matrix3D at = on;
+	at.Set_Translation(place + up * (m_uaJammerUp - have));
+	m_uaJammer->Set_Transform(at);
+	m_uaJammer->Set_Hidden(getDrawable()->isDrawableEffectivelyHidden() || m_fullyObscuredByShroud);
+}
+
+/// height above the origin of the machine of the surface around this place (offset in the world from that origin). Meshes are
+/// walked by hand: Cast_Ray passes through models without collision bits, and ours have none.
+Real W3DModelDraw::uaRoofAt( const Vector3& offset, Real spread, Real otherwise ) const
+{
+	const Matrix3D& body = m_renderObject->Get_Transform();
+	const Vector3 bx = body.Get_X_Vector(), by = body.Get_Y_Vector(), bz = body.Get_Z_Vector(), origin = body.Get_Translation();
+	const Real cx = Vector3::Dot_Product(offset, bx), cy = Vector3::Dot_Product(offset, by);
+	const Real px[5] = { cx, cx + spread, cx - spread, cx, cx }, py[5] = { cy, cy, cy, cy + spread, cy - spread };
+	Real high[5] = { -1.0f, -1.0f, -1.0f, -1.0f, -1.0f };
+	RenderObjClass *root = m_renderObject;
+	{
+		const Int parts = root->Get_Num_Sub_Objects();
+		for (Int k = 0; k < max(parts, 1); ++k)
+		{
+			RenderObjClass *part = parts > 0 ? root->Get_Sub_Object(k) : root;
+			if (!part)
+				continue;
+			if (part->Class_ID() == RenderObjClass::CLASSID_MESH && part->Is_Not_Hidden_At_All())
+			{
+				MeshClass *mesh = static_cast<MeshClass *>(part);
+				MeshModelClass *model = mesh->Peek_Model();
+				const Vector3 *verts = model->Get_Vertex_Array();
+				const TriIndex *tris = model->Get_Polygon_Array();
+				const Matrix3D& world = mesh->Get_Transform();
+				for (Int t = 0; t < model->Get_Polygon_Count(); ++t)
+				{
+					Vector3 v[3];
+					for (Int c = 0; c < 3; ++c)
+					{
+						Vector3 w;
+						Matrix3D::Transform_Vector(world, verts[tris[t][c]], &w);
+						w -= origin;
+						v[c].Set(Vector3::Dot_Product(w, bx), Vector3::Dot_Product(w, by), Vector3::Dot_Product(w, bz));
+					}
+					const Real area = (v[1].X - v[0].X) * (v[2].Y - v[0].Y) - (v[2].X - v[0].X) * (v[1].Y - v[0].Y);
+					if (fabs(area) < 0.001f)
+						continue;
+					for (Int n = 0; n < 5; ++n)
+					{
+						const Real a = ((v[1].X - px[n]) * (v[2].Y - py[n]) - (v[2].X - px[n]) * (v[1].Y - py[n])) / area;
+						const Real b = ((v[2].X - px[n]) * (v[0].Y - py[n]) - (v[0].X - px[n]) * (v[2].Y - py[n])) / area;
+						const Real c = 1.0f - a - b;
+						if (a >= 0.0f && b >= 0.0f && c >= 0.0f)
+							high[n] = max(high[n], a * v[0].Z + b * v[1].Z + c * v[2].Z);
+					}
+				}
+			}
+			if (parts > 0)
+				part->Release_Ref();
+		}
+	}
+	// the second highest of the five: one point on an aerial or a hatch does not lift the box into the air
+	std::sort(high, high + 5);
+	return high[3] > 0.0f ? high[3] : high[4] > 0.0f ? high[4] : otherwise;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1878,6 +2300,10 @@ void W3DModelDraw::setHidden(Bool hidden)
 		m_renderObject->Set_Hidden(hidden);
 	if (m_uaCage)
 		m_uaCage->Set_Hidden(hidden);
+	if (m_uaJammer)
+		m_uaJammer->Set_Hidden(hidden);
+	if (m_uaSpade)
+		m_uaSpade->Set_Hidden(hidden || m_uaPost != 1);
 
 	if (m_shadow)
 		m_shadow->enableShadowRender(!hidden);
@@ -2182,12 +2608,41 @@ static Bool isAnimationComplete(RenderObjClass* r)
 	return true;
 }
 
+static UnsignedInt uaScatter(UnsignedInt a, UnsignedInt b)
+{
+	UnsignedInt h = a * 2654435761u ^ (b + 0x9e3779b9u) * 2246822519u;
+	h ^= h >> 15;
+	h *= 2654435761u;
+	return h ^ (h >> 13);
+}
+
+/// UA build: men are drawn larger than they are made, see UAMenSize.h
+static void uaEnlarge(RenderObjClass *model, Real size)
+{
+	HTreeClass *tree = size != 1.0f && model ? const_cast<HTreeClass *>(model->Get_HTree()) : nullptr;
+	if (!tree)
+		return;
+	tree->UA_Set_Size(size);
+	model->Set_ObjectScale(size);						// for its sphere, and for the light on the parts
+	for (Int i = 0; i < model->Get_Num_Sub_Objects(); ++i)
+		if (RenderObjClass *part = model->Get_Sub_Object(i))
+		{
+			part->Set_ObjectScale(size);
+			part->Release_Ref();
+		}
+}
+
 //-------------------------------------------------------------------------------------------------
 void W3DModelDraw::adjustAnimSpeedToMovementSpeed()
 {
+	if (m_uaPose % 1000 != UAPOSE_NONE)		// UA build: this clip has its own speed
+		return;
+
 	// if the cur animation has a "distance covered" number, try to throttle
 	// the animation rate to match our actual speed.
-	Real dist = getCurAnimDistanceCovered();
+	Real dist = getCurAnimDistanceCovered() * m_uaRounds;
+	if (m_uaRounds > 1.0f)			// his own tempo, up to 4 % quicker or slower than the next man: a squad falls out of step by itself
+		dist *= 0.96f + 0.08f * (Real)(uaScatter((UnsignedInt)getDrawable()->getID(), 11) % 1000) / 999.0f;
 	if (dist > 0.0f)
 	{
 		const Object *obj = getDrawable()->getObject();
@@ -2246,13 +2701,173 @@ void W3DModelDraw::adjustTransformMtx(Matrix3D& mtx) const
 		if (obj)
 		{
 			Real pct = obj->getConstructionPercent();
-			if (pct >= 0.0f)
+			// UA: a building with an animation of its own work stays in its place, see uaUpdateStages()
+			const Bool inStages = m_curState->m_mode == RenderObjClass::ANIM_MODE_MANUAL && m_renderObject && m_renderObject->Peek_Animation();
+			if (!inStages && pct >= 0.0f)
 			{
 				Real height = obj->getGeometryInfo().getMaxHeightAbovePosition();
 				mtx.Translate_Z(-height + (height * pct / 100.0f));
 			}
 		}
 	}
+}
+
+static Int uaPostOf(const Object* obj);		// UA build: below, beside adjustAnimation
+static Int uaPoseOf(const Drawable* draw, Real* rate);
+static Int uaGaitOf(const Object* obj);
+
+//-------------------------------------------------------------------------------------------------
+// UA build: a man has weight. A second point follows his speed on a spring; as long as it is behind he leans into the start and into the
+// turn, when he stops it overtakes him and he leans back and comes to rest. Drawing only.
+//-------------------------------------------------------------------------------------------------
+void W3DModelDraw::uaLean(Matrix3D& mtx)
+{
+	const Object* obj = getDrawable()->getObject();
+	if (obj == nullptr || !getDrawable()->isKindOf(KINDOF_INFANTRY) || obj->getPhysics() == nullptr || TheGameLogic == nullptr)
+		return;
+
+	const Real PULL = 0.055f, BRAKE = 0.25f;		// of the spring, for one logic frame
+	const Real MOST = 0.20f;										// radians
+	const Real now = (Real)TheGameLogic->getFrame() + TheFramePacer->getLogicFramePhase();
+	const Real past = now - m_uaLeanAt;
+	m_uaLeanAt = now;
+	const Coord3D* v = obj->getPhysics()->getVelocity();
+	const Bool own = m_uaPose == 0 && !obj->isEffectivelyDead();		// thrown, wounded and kneeling men have movements of their own
+	if (past < 0.0f || past > 15.0f || !own)
+	{
+		m_uaLeanV.Set(v->x, v->y);
+		m_uaLeanA.Set(0.0f, 0.0f);
+		return;
+	}
+	const Int steps = 1 + (Int)(past * 2.0f);
+	const Real dt = past / steps;
+	for (Int i = 0; i < steps; ++i)
+	{
+		m_uaLeanA.X += (PULL * (v->x - m_uaLeanV.X) - BRAKE * m_uaLeanA.X) * dt;
+		m_uaLeanA.Y += (PULL * (v->y - m_uaLeanV.Y) - BRAKE * m_uaLeanA.Y) * dt;
+		m_uaLeanV.X += m_uaLeanA.X * dt;
+		m_uaLeanV.Y += m_uaLeanA.Y * dt;
+	}
+	const Real x = v->x - m_uaLeanV.X, y = v->y - m_uaLeanV.Y, size = WWMath::Sqrtf(x * x + y * y);
+	const Real USUAL = 0.7f;										// speed of a man on foot, units a frame
+	const Real push = MOST * min(1.0f, size / USUAL) / max(size, 0.001f);
+	// up a slope he bends into it, down he holds back
+	const Real speed = WWMath::Sqrtf(v->x * v->x + v->y * v->y);
+	const Real climb = speed > 0.05f ? 0.4f * WWMath::Atan((m_uaSlope.X * v->x + m_uaSlope.Y * v->y) / speed) / speed : 0.0f;
+	const Real ax = push * x + climb * v->x, ay = push * y + climb * v->y;
+	const Real lean = min(0.32f, WWMath::Sqrtf(ax * ax + ay * ay));
+	if (lean < 0.004f)
+		return;
+	const Real way = WWMath::Atan2f(ay, ax) - mtx.Get_Z_Rotation();
+	mtx.Rotate_Z(way);
+	mtx.Rotate_Y(lean);
+	mtx.Rotate_Z(-way);
+}
+
+static HAnimClass* uaClipOf(const AsciiString& name, const char* tail);
+
+/// UA build: in the match a man turns round within two or three frames, in the picture he needs a third of a second for it
+void W3DModelDraw::uaTurn(Matrix3D& mtx)
+{
+	const Object* obj = getDrawable()->getObject();
+	if (obj == nullptr || !getDrawable()->isKindOf(KINDOF_INFANTRY))
+		return;
+	const Real now = (Real)TheGameLogic->getFrame() + TheFramePacer->getLogicFramePhase();
+	const Real past = now - m_uaYawAt, yaw = mtx.Get_Z_Rotation();
+	m_uaYawAt = now;
+	if (past < 0.0f || past > 15.0f || m_uaPose != 0 || obj->isEffectivelyDead())
+	{
+		m_uaYaw = yaw;
+		return;
+	}
+	const Real MOST = 0.27f;			// radians in a frame of the logic
+	const Real left = stdAngleDiff(yaw, m_uaYaw);
+	const Real step = left * (1.0f - (Real)pow(0.72, past));
+	m_uaYaw = normalizeAngle(m_uaYaw + max(-MOST * past, min(MOST * past, step)));
+	mtx.Rotate_Z(stdAngleDiff(m_uaYaw, yaw));
+}
+
+//-------------------------------------------------------------------------------------------------
+// UA build: legs and arms of a man are two things. The feet stand on the ground, on a slope and under a leaning body too; on the way to
+// his target he runs with the weapon raised, and after a fight he changes the magazine while he runs. Only looks at the match.
+//-------------------------------------------------------------------------------------------------
+void W3DModelDraw::uaBody(const Matrix3D& at, Bool limbs)
+{
+	const Object* obj = getDrawable()->getObject();
+	if (obj == nullptr || m_renderObject == nullptr || m_renderObject->Class_ID() != RenderObjClass::CLASSID_HLOD || !getDrawable()->isKindOf(KINDOF_INFANTRY))
+		return;
+	HLodClass* model = (HLodClass*)m_renderObject;
+
+	const Real now = (Real)TheGameLogic->getFrame() + TheFramePacer->getLogicFramePhase();
+	const Real past = now - m_uaBodyAt;
+	const Bool fresh = past < 0.0f || past > 15.0f;
+	m_uaBodyAt = now;
+
+	const Bool own = !limbs && m_uaPose == 0 && m_uaPost == 0 && !obj->isEffectivelyDead() && obj->getContainedBy() == nullptr;
+	const Vector3 place = at.Get_Translation();
+	Coord3D normal;
+	const Real ground = own ? TheTerrainLogic->getGroundHeight(place.X, place.Y, &normal) : 0.0f;
+	if (own && fabs(place.Z - ground) < 3.0f && normal.z > 0.4f)
+	{
+		const Vector2 rise(-normal.x / normal.z, -normal.y / normal.z);
+		const Real part = fresh ? 1.0f : min(1.0f, past * 0.15f);
+		m_uaSlope += (rise - m_uaSlope) * part;
+		Matrix3D upright(true);
+		upright.Rotate_Z(at.Get_Z_Rotation());
+		upright.Set_Translation(place);
+		model->UA_Ground(&upright, m_uaSlope);
+	}
+	else
+	{
+		m_uaSlope.Set(0.0f, 0.0f);
+		model->UA_Ground(nullptr, m_uaSlope);
+	}
+
+	const Bool runs = own && getDrawable()->getModelConditionFlags().test(MODELCONDITION_MOVING) && m_curState != nullptr && m_whichAnimInCurState != -1;
+	Int wish = 0;
+	if (runs)
+	{
+		const AIUpdateInterface* ai = obj->getAI();
+		const Object* victim = ai ? ai->getCurrentVictim() : nullptr;
+		const Weapon* weapon = obj->getCurrentWeapon();
+		if (victim != nullptr && weapon != nullptr)
+		{
+			const Real dx = victim->getPosition()->x - place.X, dy = victim->getPosition()->y - place.Y, near_ = 1.12f * weapon->getAttackRange(obj);
+			const Vector3 front = at.Get_X_Vector();
+			if (dx * dx + dy * dy < near_ * near_ && dx * front.X + dy * front.Y > 0.8f * WWMath::Sqrtf(dx * dx + dy * dy))
+				wish = 1;
+		}
+		const UnsignedInt shot = obj->getLastShotFiredFrame(), frame = TheGameLogic->getFrame();
+		if (wish == 0 && shot != 0 && shot != m_uaLoadedFor && frame > shot + 20 && frame < shot + 240)
+			wish = 2;
+	}
+	const Real LOADING = 66.0f;			// frames of the clip
+	const Bool loading = m_uaArms == 2 && runs && now - m_uaArmsSince < LOADING - 8.0f;
+	if (fresh)
+		m_uaArmsShare = 0.0f;
+	if (m_uaArmsShare <= 0.0f && wish != m_uaArms && !loading)
+	{
+		m_uaArms = wish;
+		m_uaArmsSince = now;
+		if (wish == 2)
+			m_uaLoadedFor = obj->getLastShotFiredFrame();
+	}
+	const Bool shown = m_uaArms != 0 && (loading || m_uaArms == wish);
+	m_uaArmsShare = max(0.0f, min(1.0f, m_uaArmsShare + (fresh ? 0.0f : past) * (shown ? 0.11f : -0.09f)));
+	HAnimClass* clip = nullptr;
+	if (m_uaArmsShare > 0.0f && m_curState != nullptr && m_whichAnimInCurState != -1)
+		clip = uaClipOf(m_curState->m_animations[m_whichAnimInCurState].getName(), m_uaArms == 2 ? "RLD" : "AIM");
+	if (clip == nullptr)
+	{
+		m_uaArmsShare = 0.0f;
+		model->UA_Layer(nullptr, 0.0f, 0.0f);
+		return;
+	}
+	const Int last = max(1, clip->Get_Num_Frames() - 1);
+	const Real frame = m_uaArms == 2 ? min((Real)last, now - m_uaArmsSince) : (Real)fmod(now - m_uaArmsSince, (Real)last);
+	const Real k = m_uaArmsShare;
+	model->UA_Layer(clip, frame, k * k * (3.0f - 2.0f * k));
+	REF_PTR_RELEASE(clip);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2308,13 +2923,54 @@ void W3DModelDraw::doDrawModule(const Matrix3D* transformMtx)
 		}
 	}
 
+	// UA build: he begins to dig or his trench is ready, that does not wait for the end of the clip
+	if (m_renderObject && m_curState != nullptr && m_whichAnimInCurState != -1 &&
+			m_curState->m_animations[m_whichAnimInCurState].isIdleAnim() && getDrawable()->isKindOf(KINDOF_INFANTRY) &&
+			uaPostOf(getDrawable()->getObject()) != m_uaPost)
+	{
+		adjustAnimation(m_curState, -1.0);
+	}
+	// nor does an explosion, a wounded comrade or the kneeling behind cover
+	Real uaRate;
+	if (m_renderObject && m_curState != nullptr && uaPoseOf(getDrawable(), &uaRate) != m_uaPose)
+	{
+		adjustAnimation(m_curState, -1.0);
+	}
+	else if (m_renderObject && (m_uaPose == UAPOSE_DRAGS || m_uaPose == UAPOSE_DRAGGED) && m_renderObject->Class_ID() == RenderObjClass::CLASSID_HLOD)
+		((HLodClass*)m_renderObject)->Set_Animation_Frame_Rate_Multiplier(uaRate);		// their steps follow the way
+
+	// nor does the fire he comes under or leaves while he runs
+	else if (m_renderObject && m_curState != nullptr && m_whichAnimInCurState != -1 && m_uaPose == 0 &&
+			m_curState->m_animations[m_whichAnimInCurState].getDistanceCovered() > 0.0f && getDrawable()->isKindOf(KINDOF_INFANTRY) &&
+			uaGaitOf(getDrawable()->getObject()) != m_uaGait)
+	{
+		adjustAnimation(m_curState, -1.0);
+	}
+
 	adjustAnimSpeedToMovementSpeed();
+	uaUpdateStages();
 
 	// set our position in the render object to our position of the drawable
 	if (m_renderObject)
 	{
 		Matrix3D mtx = *transformMtx;
 		adjustTransformMtx(mtx);
+		// UA build: men thrown by an explosion have a body of points; all others stand, turn and lean
+		Bool limbs = FALSE;
+		if (getDrawable()->isKindOf(KINDOF_INFANTRY) && getDrawable()->getObject() != nullptr)
+		{
+			UABlastThrow thrown;
+			limbs = UALimbs_show(getDrawable()->getObject(), m_renderObject, mtx);
+			if (!limbs && UABlast_limbs(getDrawable()->getObject(), &thrown))
+				UABlast_arc(getDrawable()->getObject(), &mtx);
+		}
+		if (!limbs)
+			uaTurn(mtx);
+		const Matrix3D upright = mtx;
+		if (!limbs)
+			uaLean(mtx);
+		uaBody(upright, limbs);
+		uaRock(mtx);
 		m_renderObject->Set_Transform(mtx);
 	}
 
@@ -2331,6 +2987,15 @@ void W3DModelDraw::doDrawModule(const Matrix3D* transformMtx)
   updateHeadlightDynamicLight();
   updateAirGroundIndicator();
   uaUpdateCage();
+  uaUpdateRotors();
+  uaUpdateBaseLife();
+  uaUpdateWhips();
+  uaUpdateJammer();
+  uaUpdateSpade();
+  if (m_renderObject && getDrawable()->isKindOf(KINDOF_INFANTRY))
+    UATourniquetDraw_show(getDrawable()->getObject(), m_renderObject, getDrawable()->getScale());
+  if (m_renderObject && !m_fullyObscuredByShroud && getDrawable()->getObject() && getDrawable()->isKindOf(KINDOF_IMMOBILE))
+    UADigDraw_shape(getDrawable()->getObject(), m_renderObject);
 
 }
 
@@ -2373,6 +3038,162 @@ Real W3DModelDraw::getCurrentAnimFraction() const
 }
 
 //-------------------------------------------------------------------------------------------------
+// UA build: soldiers move smoothly and not all alike. This is drawing only: it uses no random numbers of the game
+// and nothing of the match asks which clip somebody shows.
+//-------------------------------------------------------------------------------------------------
+/// How many clips this movement has: "UASN_SKL.UASN_RUN" itself, then UASN_RUN2, UASN_RUN3 if the package holds them.
+static Int uaVariants(const AsciiString& name)
+{
+	static std::map<AsciiString, Int> known;
+	std::map<AsciiString, Int>::const_iterator it = known.find(name);
+	if (it != known.end())
+		return it->second;
+
+	const Int most = 4;
+	Int count = 1;
+	while (count < most)
+	{
+		AsciiString next;
+		next.format("%s%d", name.str(), count + 1);
+		HAnimClass* handle = W3DDisplay::m_assetManager->Get_HAnim(next.str());
+		if (handle == nullptr)
+			break;
+		REF_PTR_RELEASE(handle);
+		++count;
+	}
+	known[name] = count;
+	return count;
+}
+
+/// What the ground asks of a man without another task: 0 = nothing, 1 = he digs, 2 = he stands in his trench.
+static Int uaPostOf(const Object* obj)
+{
+#ifdef UA_HAS_DIG
+	if (obj)
+	{
+		if (UADig_left(obj) > 0)
+			return 1;
+		if (UADig_holds(obj))
+			return 2;
+	}
+#endif
+	return 0;
+}
+
+/// Clip of a post for the army of this man, from the name of his idle clip: "UASN_SKL.UASN_STA" gives "UASN_SKL.UASN_TRN".
+static HAnimClass* uaPostClip(const AsciiString& idle, Int post)
+{
+	const char* tail = post ? strrchr(idle.str(), '_') : nullptr;
+	if (tail == nullptr)
+		return nullptr;
+	AsciiString name;
+	name.format("%.*s_%s", (Int)(tail - idle.str()), idle.str(), post == 1 ? "DIG" : "TRN");
+	return W3DDisplay::m_assetManager->Get_HAnim(name.str());
+}
+
+/// Behind cover he kneels: "UASN_SKL.UASN_ATA" gives "UASN_SKL.UASN_KATA", every idle clip "UASN_SKL.UASN_KSTA" (tools/cover/kneel.py). Null: no such clip, he stands.
+static HAnimClass* uaKneelClip(const AsciiString& name, Bool idle)
+{
+	const char* tail = strrchr(name.str(), '_');
+	if (tail == nullptr)
+		return nullptr;
+	AsciiString low;
+	low.format("%.*s_K%s", (Int)(tail - name.str()), name.str(), idle ? "STA" : tail + 1);
+	static std::map<AsciiString, Bool> known;		// a missing clip is looked for once
+	std::map<AsciiString, Bool>::const_iterator it = known.find(low);
+	if (it != known.end() && !it->second)
+		return nullptr;
+	HAnimClass* handle = W3DDisplay::m_assetManager->Get_HAnim(low.str());
+	known[low] = handle != nullptr;
+	return handle;
+}
+
+/// What an explosion, a wound or cover asks of him: UAPose, and 1000 more if he kneels
+static Int uaPoseOf(const Drawable* draw, Real* rate)
+{
+	*rate = 1.0f;
+	const Object* obj = draw->getObject();
+	if (obj == nullptr || !draw->isKindOf(KINDOF_INFANTRY))
+		return 0;
+	const UAPose pose = UABlast_pose(obj, rate);
+	if (pose != UAPOSE_NONE)
+		return pose;
+	return (UACover_kneels(obj) || UABlast_kneels(obj)) && !draw->getModelConditionFlags().test(MODELCONDITION_MOVING) && !draw->getModelConditionFlags().test(MODELCONDITION_DYING) ? 1000 : 0;
+}
+
+/// How he runs: 0 upright, 1 bent, under fire, 2 badly wounded, one hand on the wound
+static Int uaGaitOf(const Object* obj)
+{
+	const BodyModuleInterface* body = obj ? obj->getBodyModule() : nullptr;
+	if (body && body->getHealth() < 0.4f * body->getMaxHealth())
+		return 2;
+	return UABlast_ducks(obj) || UADoorway_bent(obj) ? 1 : 0;
+}
+
+/// The clips of UAPose: the one of its own and, for soldiers who do not have it, an older one. First frame, rounds (or once), backwards.
+struct UAPoseClip { const char* name; Int from; Bool rounds; const char* older; Int olderFrom; Bool olderBack; Real olderRate; };
+static const UAPoseClip UA_POSE_CLIPS[UAPOSE_COUNT] =
+{
+	{ nullptr, 0, FALSE, nullptr, 0, FALSE, 1.0f },
+	{ "BLB", 0, FALSE, "DTA", 0, FALSE, 1.6f }, { "BLF", 0, FALSE, "DTB", 0, FALSE, 1.6f },			// knocked off his feet
+	{ "FLY", 0, TRUE, nullptr, 0, FALSE, 1.0f },
+	{ "BLB", 10, FALSE, "DTA", 32, FALSE, 1.6f }, { "BLF", 10, FALSE, "DTB", 48, FALSE, 1.6f },		// down again
+	{ "WLB", 0, TRUE, "LIE", 0, FALSE, 1.0f }, { "WLF", 0, TRUE, "DTB", 59, FALSE, 1.0f },
+	{ "GUB", 0, FALSE, "DTA", 59, TRUE, 1.5f }, { "GUF", 0, FALSE, "DTB", 59, TRUE, 1.5f },
+	{ "DTA", 0, FALSE, nullptr, 0, FALSE, 1.0f }, { "DRD", 0, TRUE, "LIE", 0, FALSE, 1.0f }, { "DRG", 0, TRUE, "RUN", 0, FALSE, 0.5f }, { "AID", 0, TRUE, "WRK", 0, FALSE, 1.0f },
+	{ "LIE", 0, FALSE, nullptr, 0, FALSE, 1.0f }, { "DTB", 59, FALSE, nullptr, 0, FALSE, 1.0f },
+	{ "DTB", 0, FALSE, nullptr, 0, FALSE, 1.0f }, { "CRW", 0, TRUE, "DTB", 59, FALSE, 1.0f },
+	{ "TKE", 0, FALSE, "AID", 0, FALSE, 1.0f }, { "LFT", 0, FALSE, "LIE", 0, FALSE, 1.0f }, { "LET", 0, FALSE, "AID", 0, FALSE, 1.0f }, { "SET", 0, FALSE, "LIE", 0, FALSE, 1.0f },
+	{ "RSE", 0, FALSE, nullptr, 0, FALSE, 1.0f }, { "TRT", 0, TRUE, "WLB", 0, FALSE, 1.0f }, { "SHO", 0, TRUE, "WLB", 0, FALSE, 1.0f }
+};
+
+static HAnimClass* uaClipOf(const AsciiString& name, const char* tail)
+{
+	const char* end = strrchr(name.str(), '_');
+	if (end == nullptr || tail == nullptr)
+		return nullptr;
+	AsciiString full;
+	full.format("%.*s_%s", (Int)(end - name.str()), name.str(), tail);
+	static std::map<AsciiString, Bool> missing;		// is looked for once
+	if (missing.count(full))
+		return nullptr;
+	HAnimClass* handle = W3DDisplay::m_assetManager->Get_HAnim(full.str());
+	if (handle == nullptr)
+		missing[full] = TRUE;
+	return handle;
+}
+
+/// TRUE = he shows the clip of this pose, whatever the state of his model says
+static Bool uaShowPose(RenderObjClass* model, const AsciiString& anyClip, Int pose, Int before, Real rate)
+{
+	if (pose <= UAPOSE_NONE || pose >= UAPOSE_COUNT)
+		return FALSE;
+	const UAPoseClip& p = UA_POSE_CLIPS[pose];
+	HAnimClass* handle = uaClipOf(anyClip, p.name);
+	const Bool own = handle != nullptr;
+	if (!own)
+		handle = uaClipOf(anyClip, p.older);
+	if (handle == nullptr)
+		return FALSE;
+	const Bool back = !own && p.olderBack;
+	const Int from = min(own ? p.from : p.olderFrom, handle->Get_Num_Frames() - 1);
+	if (model->Class_ID() == RenderObjClass::CLASSID_HLOD)
+	{
+		// out of the somersault he comes with the turned body, there is nothing to flow from
+		const Bool lands = before == UAPOSE_AIR;
+		const Bool leaves = (before == UAPOSE_HITS_BACK || before == UAPOSE_HITS_FRONT) && pose >= UAPOSE_LIES_BACK && pose <= UAPOSE_RISES_FRONT;	// his limbs lie anyhow
+		const Bool crawls = pose == UAPOSE_CRAWLS || before == UAPOSE_CRAWLS;
+		const Bool over = (pose == UAPOSE_LIES_BACK || pose == UAPOSE_SHOOTS) && (before == UAPOSE_LIES_FRONT || before == UAPOSE_CRAWLS) || pose == UAPOSE_LIES_FRONT && (before == UAPOSE_LIES_BACK || before == UAPOSE_SHOOTS);		// UARescue turned him round, so he only rolls
+		((HLodClass*)model)->UA_Flow(lands ? 0 : pose == UAPOSE_AIR || pose == UAPOSE_KNOCKED_BACK || pose == UAPOSE_KNOCKED_FRONT ? 90 : leaves || crawls && !over || !over && (pose == UAPOSE_SHOOTS || before == UAPOSE_SHOOTS) ? 420 : over ? 600 : pose == UAPOSE_TAKES || pose == UAPOSE_LIFTED ? 330 : 200, FALSE, over);
+	}
+	model->Set_Animation(handle, from, p.rounds ? RenderObjClass::ANIM_MODE_LOOP : back ? RenderObjClass::ANIM_MODE_ONCE_BACKWARDS : RenderObjClass::ANIM_MODE_ONCE);
+	REF_PTR_RELEASE(handle);
+	if (model->Class_ID() == RenderObjClass::CLASSID_HLOD)
+		((HLodClass*)model)->Set_Animation_Frame_Rate_Multiplier(own ? rate : rate * p.olderRate);
+	return TRUE;
+}
+
+//-------------------------------------------------------------------------------------------------
 void W3DModelDraw::adjustAnimation(const ModelConditionInfo* prevState, Real prevAnimFraction)
 {
 	if (!m_curState)
@@ -2400,9 +3221,87 @@ void W3DModelDraw::adjustAnimation(const ModelConditionInfo* prevState, Real pre
 
 		const W3DAnimationInfo& animInfo = m_curState->m_animations[m_whichAnimInCurState];
 
+		Real uaRate;
+		const Int uaPose = uaPoseOf(getDrawable(), &uaRate), uaBefore = m_uaPose;
+		m_uaPose = uaPose;
+		// a new state of the model does not begin his fall again
+		if (m_renderObject && uaPose != 0 && uaPose == uaBefore && uaPose < 1000 && m_renderObject->Class_ID() == RenderObjClass::CLASSID_HLOD && ((HLodClass*)m_renderObject)->Peek_Animation() != nullptr)
+			return;
+		if (m_renderObject && uaShowPose(m_renderObject, animInfo.getName(), uaPose, uaBefore, uaRate))
+			return;
+
 		if (m_renderObject)
 		{
 			HAnimClass* animHandle = animInfo.getAnimHandle();	// note that this now returns an ADDREFED handle, which must be released by the caller!
+
+			const Bool uaMan = getDrawable()->isKindOf(KINDOF_INFANTRY) && m_curState->m_mode != RenderObjClass::ANIM_MODE_MANUAL;
+			const UnsignedInt uaId = (UnsignedInt)getDrawable()->getID();
+			Bool uaPosted = false;		// he digs, stands in his trench or kneels behind cover
+			Bool uaFresh = prevState != m_curState;		// he did something else until now
+			const Bool uaRan = m_uaRounds > 1.0f;
+			if (uaMan && animHandle)
+			{
+				HAnimClass* other = nullptr;
+				if (animInfo.isIdleAnim())
+				{
+					const Int before = m_uaPost;
+					m_uaPost = uaPostOf(getDrawable()->getObject());
+					uaFresh = uaFresh || before != m_uaPost;
+					other = uaPostClip(animInfo.getName(), m_uaPost);
+					uaPosted = other != nullptr;
+				}
+				if (!uaPosted && uaPose == 1000)
+				{
+					other = uaKneelClip(animInfo.getName(), animInfo.isIdleAnim());
+					uaPosted = other != nullptr;
+				}
+				// a run: the long clip, four rounds of ground in which he looks about, "UASN_RUNL" for "UASN_RUN"; bent under fire
+				AsciiString uaName = animInfo.getName();
+				const Int uaRound = animHandle->Get_Num_Frames();
+				const Bool uaRuns = !uaPosted && animInfo.getDistanceCovered() > 0.0f;
+				m_uaRounds = 1.0f;
+				if (uaRuns)
+				{
+					m_uaGait = uaGaitOf(getDrawable()->getObject());
+					HAnimClass* longer = m_uaGait == 2 ? uaClipOf(uaName, "RNW") : nullptr;
+					if (longer == nullptr && m_uaGait != 0)
+						longer = uaClipOf(uaName, "RNC");
+					uaPosted = longer != nullptr;
+					if (longer == nullptr)
+					{
+						const char* tail = strrchr(uaName.str(), '_');
+						AsciiString l;
+						l.format("%sL", tail ? tail + 1 : "");
+						longer = uaClipOf(uaName, l.str());
+						if (longer)
+							uaName.concat("L");
+					}
+					if (longer)
+						other = longer;
+				}
+				const Int variants = uaPosted ? 1 : uaVariants(uaName);
+				if (variants > 1)
+				{
+					// how a man stands and runs is his own and stays, or his feet would wander; how he falls is new every time
+					const UnsignedInt what = animInfo.isIdleAnim() || animInfo.getDistanceCovered() > 0.0f ? 0 : ++m_uaClip;
+					const Int which = uaScatter(uaId, what) % variants;
+					if (which > 0)
+					{
+						AsciiString name;
+						name.format("%s%d", uaName.str(), which + 1);
+						REF_PTR_RELEASE(other);
+						other = W3DDisplay::m_assetManager->Get_HAnim(name.str());
+					}
+				}
+				if (other)
+				{
+					REF_PTR_RELEASE(animHandle);
+					animHandle = other;
+					if (uaRuns && uaRound > 0)
+						m_uaRounds = max(1.0f, (Real)REAL_TO_INT(0.5f + (Real)animHandle->Get_Num_Frames() / uaRound));
+				}
+			}
+
 			if (animHandle)
 			{
 				Int startFrame = 0;
@@ -2435,6 +3334,36 @@ void W3DModelDraw::adjustAnimation(const ModelConditionInfo* prevState, Real pre
 					startFrame = REAL_TO_INT(prevAnimFraction * animHandle->Get_Num_Frames()-1);
 				}
 
+				if (uaMan)
+				{
+					// somebody who comes to rest begins somewhere in the clip, so that a squad does not breathe in time
+					if (animInfo.isIdleAnim() && uaFresh && m_curState->m_mode == RenderObjClass::ANIM_MODE_ONCE)
+						startFrame = uaScatter(uaId, 7) % max(1, animHandle->Get_Num_Frames() * 3 / 4);
+					// nor does it run in step; who already runs goes on with the step he is in
+					if (animInfo.getDistanceCovered() > 0.0f && m_curState->m_mode == RenderObjClass::ANIM_MODE_LOOP)
+					{
+						const Int frames = max(1, animHandle->Get_Num_Frames());
+						// anywhere in the clip, so that no two men who start together set their feet down together; the flow leads him in
+						startFrame = (Int)(uaScatter(uaId, TheGameLogic->getFrame()) % frames);
+						if (uaRan && m_renderObject->Class_ID() == RenderObjClass::CLASSID_HLOD)
+						{
+							float at, speed;
+							int mode, many;
+							HAnimClass* shown = ((HLodClass*)m_renderObject)->Peek_Animation_And_Info(at, many, mode, speed);
+							if (shown != nullptr && many == frames)
+								startFrame = (Int)at % frames;
+						}
+					}
+
+					if (m_renderObject->Class_ID() == RenderObjClass::CLASSID_HLOD)
+					{
+						const ModelConditionFlags& now = getDrawable()->getModelConditionFlags();
+						const UnsignedInt fall = 100, shoot = 110, change = 180, settle = 340;
+						const Bool fights = now.test(MODELCONDITION_FIRING_A) || now.test(MODELCONDITION_PREATTACK_A) || now.test(MODELCONDITION_USING_WEAPON_A);
+						((HLodClass*)m_renderObject)->UA_Flow(now.test(MODELCONDITION_DYING) ? fall : fights ? shoot : animInfo.isIdleAnim() ? settle : change, fights || animInfo.isIdleAnim());
+					}
+				}
+
 				m_renderObject->Set_Animation(animHandle, startFrame, m_curState->m_mode);
 				REF_PTR_RELEASE(animHandle);
 				animHandle = nullptr;
@@ -2443,6 +3372,8 @@ void W3DModelDraw::adjustAnimation(const ModelConditionInfo* prevState, Real pre
 				{
 					HLodClass *hlod = (HLodClass*)m_renderObject;
 					Real factor = GameClientRandomValueReal( m_curState->m_animMinSpeedFactor, m_curState->m_animMaxSpeedFactor );
+					if (uaMan && (animInfo.isIdleAnim() || getDrawable()->getModelConditionFlags().test(MODELCONDITION_DYING)))
+						factor *= 0.93f + 0.14f * (Real)(uaScatter(uaId, 3) % 1000) / 999.0f;
 					hlod->Set_Animation_Frame_Rate_Multiplier( factor );
 				}
 			}
@@ -2487,7 +3418,7 @@ Real W3DModelDraw::getCurAnimDistanceCovered() const
 		if (TheSkateDistOverride != 0.0f)
 			return TheSkateDistOverride;
 	#endif
-		return animInfo.getDistanceCovered();
+		return animInfo.getDistanceCovered() * UAMen_size(getDrawable());		// UA build: longer legs, longer steps
 	}
 	return 0.0f;
 }
@@ -2500,6 +3431,9 @@ Real W3DModelDraw::getCurAnimDistanceCovered() const
 static void doHideShowBoneSubObjs(Bool state, Int numSubObjects, Int boneIdx, RenderObjClass *fullObject, const HTreeClass *htree)
 {
 #if 1	//(gth) fixed and tested this version
+	// UA build: what was hung on a bone later (a tourniquet) is counted among the parts, but has no place in the list asked below
+	if (fullObject->Class_ID() == RenderObjClass::CLASSID_HLOD)
+		numSubObjects = min(numSubObjects, (Int)((HLodClass *)fullObject)->Get_Lod_Model_Count(0));
 	for (Int i=0; i < numSubObjects; i++)
 	{
 		bool is_child = false;
@@ -2586,7 +3520,10 @@ void W3DModelDraw::doHideShowSubObjs(const std::vector<ModelConditionInfo::HideS
 					//get the bone of this subobject so we can hide all other child objects that use this bone
 					//as a parent.
 					Int boneIdx = m_renderObject->Get_Sub_Object_Bone_Index(0, objIndex);
-					doHideShowBoneSubObjs(it->hide, m_renderObject->Get_Num_Sub_Objects(), boneIdx, m_renderObject, htree);
+// UA build: below the root and the chassis hangs everything. The rockets of the Apache sit on its chassis: hidden, they took the rotors along
+					const char *boneName = m_renderObject->Get_Bone_Name(boneIdx);
+					if (boneIdx != 0 && !(boneName && stricmp(boneName, "CHASSIS") == 0))
+						doHideShowBoneSubObjs(it->hide, m_renderObject->Get_Num_Sub_Objects(), boneIdx, m_renderObject, htree);
 				}
 				subObj->Release_Ref();
 			}
@@ -2623,6 +3560,57 @@ void W3DModelDraw::stopClientParticleSystems()
 }
 
 //-------------------------------------------------------------------------------------------------
+// UA build: picture of a volley launcher, whose tubes serve all weapons with ProjectileBoneFeedbackEnabledSlots.
+// Shows as many covers as the emptiest of them has rockets (new ones come one by one during the reload) and returns
+// how far the launcher lies in its reload position, 0..1. Reads the game logic, never changes it.
+static Real uaSmooth( Real lo, Real hi, Real x )
+{
+	const Real t = min(1.0f, max(0.0f, (x - lo) / (hi - lo)));
+	return t * t * (3.0f - 2.0f * t);
+}
+
+Real W3DModelDraw::uaUpdateVolley()
+{
+	const Object *obj = getDrawable()->getObject();
+	if (!obj || !m_renderObject)
+		return 0.0f;
+
+	Real lying = 0.0f;
+	Int tubes = 0;
+	Int left = 0;
+	WeaponSlotType shownSlot = PRIMARY_WEAPON;
+	for (Int slot = 0; slot < WEAPONSLOT_COUNT; ++slot)
+	{
+		if ((getW3DModelDrawModuleData()->m_projectileBoneFeedbackEnabledSlots & (1 << slot)) == 0)
+			continue;
+		const Weapon *w = obj->getWeaponInWeaponSlot((WeaponSlotType)slot);
+		if (!w || w->getClipSize() <= 0)
+			continue;
+
+		Int here = w->getRemainingAmmo();
+		if (w->getStatus() == RELOADING_CLIP)
+		{
+			const Real done = w->getPercentReadyToFire();
+			here = REAL_TO_INT_FLOOR(max(0.0f, done - 0.25f) / 0.6f * w->getClipSize());
+			lying = max(lying, uaSmooth(0.08f, 0.25f, done) * (1.0f - uaSmooth(0.84f, 1.0f, done)));
+		}
+		here = min(here, w->getClipSize());
+		if (tubes == 0 || here < left)
+		{
+			tubes = w->getClipSize();
+			left = here;
+			shownSlot = (WeaponSlotType)slot;
+		}
+	}
+	if (tubes > 0 && tubes * 100 + left != m_uaTubesShown)		// more tubes after an upgrade
+	{
+		m_uaTubesShown = tubes * 100 + left;
+		doHideShowProjectileObjects(left, tubes, shownSlot);
+	}
+	return lying;
+}
+
+//-------------------------------------------------------------------------------------------------
 /*
 	DANGER WARNING READ ME
 	DANGER WARNING READ ME
@@ -2655,6 +3643,10 @@ void W3DModelDraw::handleClientTurretPositioning()
 				const AIUpdateInterface* ai = obj->getAIUpdateInterface();
 				if (ai)
 					ai->getTurretRotAndPitch((WhichTurretType)tslot, &turretAngle, &turretPitch);
+			}
+			if (getW3DModelDrawModuleData()->m_uaVolleyLauncher)		// UA build
+			{
+				turretPitch += (getW3DModelDrawModuleData()->m_uaReloadPitch - turretPitch) * uaUpdateVolley();
 			}
 
 			// do turret, if any
@@ -2722,6 +3714,12 @@ void W3DModelDraw::handleClientRecoil()
 
 	const W3DModelDrawModuleData* d = getW3DModelDrawModuleData();
 
+	// UA build: the old game moved the barrel once a picture, so at 120 pictures a second it was back in no time and the
+	// flash was gone after two of them. The numbers of the rules are steps of its 30 pictures; steps = how many of them passed
+	const UnsignedInt now = WW3D::Get_Logic_Time_Milliseconds();
+	const Real steps = m_uaRecoilAt && now > m_uaRecoilAt ? min(6.0f, (now - m_uaRecoilAt) * 0.03f) : 0.0f;
+	m_uaRecoilAt = now;
+
 	// do recoil, if any
 	for (int wslot = 0; wslot < WEAPONSLOT_COUNT; ++wslot)
 	{
@@ -2759,8 +3757,10 @@ void W3DModelDraw::handleClientRecoil()
 
 					case WeaponRecoilInfo::RECOIL_START:
 					case WeaponRecoilInfo::RECOIL:
-						recoils[i].m_shift += recoils[i].m_recoilRate;
-						recoils[i].m_recoilRate *= d->m_recoilDamping;			// recoil decelerates
+					{
+						const Real damping = d->m_recoilDamping, slower = powf(damping, steps);
+						recoils[i].m_shift += recoils[i].m_recoilRate * (damping < 0.999f ? (1.0f - slower) / (1.0f - damping) : steps);
+						recoils[i].m_recoilRate *= slower;			// recoil decelerates
 						if (recoils[i].m_shift >= d->m_maxRecoil)
 						{
 							recoils[i].m_shift = d->m_maxRecoil;
@@ -2771,9 +3771,11 @@ void W3DModelDraw::handleClientRecoil()
 							recoils[i].m_state = WeaponRecoilInfo::SETTLE;
 						}
 						break;
+					}
 
 					case WeaponRecoilInfo::SETTLE:
-						recoils[i].m_shift -= d->m_recoilSettle;
+						// the spring brings it back, the oil brakes the end; a gun that fires on before it is home goes back quicker
+						recoils[i].m_shift -= d->m_recoilSettle * steps * (0.4f + 1.2f * min(1.0f, recoils[i].m_shift / max(0.01f, d->m_maxRecoil))) * (recoils[i].m_quick ? 4.0f : 1.0f);
 						if (recoils[i].m_shift <= 0.0f)
 						{
 							recoils[i].m_shift = 0.0f;
@@ -2825,7 +3827,9 @@ void W3DModelDraw::recalcBonesForClientParticleSystems()
 		if (drawable != nullptr )
 		{
 
-			if( m_curState != nullptr && drawable->testDrawableStatus( DRAWABLE_STATUS_NO_STATE_PARTICLES ) == FALSE )
+			// UA: a building shown in its stages of construction has no steam yet (the state takes it over from the default one)
+			const Bool inStages = m_curState != nullptr && m_curState->m_mode == RenderObjClass::ANIM_MODE_MANUAL && (m_curState->m_flags & (1<<ADJUST_HEIGHT_BY_CONSTRUCTION_PERCENT));
+			if( m_curState != nullptr && !inStages && drawable->testDrawableStatus( DRAWABLE_STATUS_NO_STATE_PARTICLES ) == FALSE )
 			{
 				for (std::vector<ParticleSysBoneInfo>::const_iterator it = m_curState->m_particleSysBones.begin(); it != m_curState->m_particleSysBones.end(); ++it)
 				{
@@ -3002,6 +4006,32 @@ void W3DModelDraw::setTerrainDecalOpacity(Real o)
 
 
 //-------------------------------------------------------------------------------------------------
+/// UA build: what the player sees goes softly: a house or a vehicle fades into its damaged look, a wreck or a body fades from the ground
+static void uaKeepAfterimage(Drawable *draw, RenderObjClass *model, Bool replaced)
+{
+	if (!TheGameLogic || !TheGameLogic->isInGame() || TheGameLogic->isInShellGame() || TheGameLogic->isClearingGameData())
+		return;
+	if (!model->Is_Really_Visible() || draw->isDrawableEffectivelyHidden() || draw->getEffectiveOpacity() != 1.0f)
+		return;
+
+	// aircraft and drones burst in the air, their rotors turn: nothing stays hanging there
+	const Bool house = draw->isKindOf(KINDOF_STRUCTURE);
+	const Bool vehicle = draw->isKindOf(KINDOF_VEHICLE) && !draw->isKindOf(KINDOF_AIRCRAFT);
+	const Bool troop = draw->isKindOf(KINDOF_INFANTRY);
+	const Bool rest = draw->isKindOf(KINDOF_HULK) || draw->isKindOf(KINDOF_CRATE);
+	if (!house && !vehicle && (replaced || !(troop || rest)))
+		return;
+	const Coord3D *at = draw->getPosition();
+	if (!replaced && !house && TheTerrainLogic && at->z > TheTerrainLogic->getLayerHeight(at->x, at->y, TheTerrainLogic->getHighestLayerForDestination(at)) + 10.0f)
+		return;
+
+	// the slab of a sold house melts away until the money comes
+	const Bool sold = house && draw->getObject() && draw->getObject()->getStatusBits().test(OBJECT_STATUS_SOLD) && draw->getObject()->getConstructionPercent() <= 0.0f;
+	const UnsignedInt milliseconds = sold ? 1300 : replaced ? 250 : (troop || rest) ? 900 : house ? 500 : 250;
+	UAAfterimage_keep(model, replaced ? draw->getID() : INVALID_DRAWABLE_ID, *draw->getTransformMatrix(), troop ? UA_IMAGE_TROOP : vehicle ? UA_IMAGE_VEHICLE : UA_IMAGE_THING, milliseconds);
+}
+
+//-------------------------------------------------------------------------------------------------
 void W3DModelDraw::nukeCurrentRender(Matrix3D* xform)
 {
 	// this needs to be "dirtied" so that the new pausing of the animation will be triggered.
@@ -3035,8 +4065,10 @@ void W3DModelDraw::nukeCurrentRender(Matrix3D* xform)
 			*xform = m_renderObject->Get_Transform();
 		if (W3DDisplay::m_3DScene != nullptr)
 			W3DDisplay::m_3DScene->Remove_Render_Object(m_renderObject);
+		uaKeepAfterimage(getDrawable(), m_renderObject, xform != nullptr);
 		REF_PTR_RELEASE(m_renderObject);
 		m_renderObject = nullptr;
+		m_uaTubesShown = -1;	// UA build
 	}
 	else
 	{
@@ -3525,6 +4557,7 @@ void W3DModelDraw::setModelState(const ModelConditionInfo* newState)
 		)
 	{
 		Matrix3D transform;
+		const RenderObjClass *uaOld = m_renderObject;
 		nukeCurrentRender(&transform);
 		Drawable* draw = getDrawable();
 
@@ -3535,8 +4568,18 @@ void W3DModelDraw::setModelState(const ModelConditionInfo* newState)
 		}
 		else
 		{
-			m_renderObject = W3DDisplay::m_assetManager->Create_Render_Obj(newState->m_modelName.str(), draw->getScale(), m_hexColor);
+			m_uaTubesShown = -1;	// UA build
+			// UA build: scouts come in twos and are two different men; every second one has the other body on the same skeleton (drawing only)
+			if (m_uaSecondMan < 0 && draw->getObject() && newState->m_modelName.compareNoCase("UAS_Recon") == 0)
+			{
+				static Int turn = 0;
+				m_uaSecondMan = turn++ & 1;
+			}
+			m_renderObject = m_uaSecondMan == 1 && newState->m_modelName.compareNoCase("UAS_Recon") == 0 ? W3DDisplay::m_assetManager->Create_Render_Obj("UAS_Recon2", draw->getScale(), m_hexColor) : nullptr;
+			if (m_renderObject == nullptr)
+				m_renderObject = W3DDisplay::m_assetManager->Create_Render_Obj(newState->m_modelName.str(), draw->getScale(), m_hexColor);
 			DEBUG_ASSERTCRASH(m_renderObject, ("*** ASSET ERROR: Model %s not found!",newState->m_modelName.str()));
+			uaEnlarge(m_renderObject, UAMen_size(draw));
 		}
 
 		//BONEPOS_LOG(("validateStuff() from within W3DModelDraw::setModelState()"));
@@ -3642,6 +4685,8 @@ void W3DModelDraw::setModelState(const ModelConditionInfo* newState)
 			if (W3DDisplay::m_3DScene != nullptr)
 				W3DDisplay::m_3DScene->Add_Render_Object(m_renderObject);
 
+			UAAfterimage_replacedBy(uaOld, m_renderObject, draw->getID());
+
 			// tie in our drawable as the user data pointer in the render object
 			m_renderObject->Set_User_Data(draw->getDrawableInfo());
 
@@ -3718,12 +4763,17 @@ void W3DModelDraw::setSelectable(Bool selectable)
 //-------------------------------------------------------------------------------------------------
 void W3DModelDraw::replaceIndicatorColor(Color color)
 {
+	const Int uaLook = getDrawable() ? UASkin_of(getDrawable()->getObject()) : 0;	// UA build: a paint also covers the parts that keep their colour
 	if (!getW3DModelDrawModuleData()->m_okToChangeModelColor)
-		return;
+	{
+		if (UASkin_inColor(m_hexColor) == uaLook)
+			return;
+		color = m_hexColor;
+	}
 
 	if (getRenderObject())
 	{
-		Int newColor = (color == 0) ? 0 : (color | 0xFF000000);
+		Int newColor = (color == 0) ? 0 : UASkin_color(color | 0xFF000000, uaLook);
 		if (newColor != m_hexColor)
 		{
 			m_hexColor = newColor;
@@ -3854,6 +4904,9 @@ Bool W3DModelDraw::getProjectileLaunchOffset(
 #else
 			launchPos->Adjust_Translation( Vector3( techOffset.x, techOffset.y, techOffset.z ) );
 #endif
+
+			if (UAMen_size(getDrawable()) != 1.0f)		// UA build: a rocket leaves the tube where it is seen; the same on every computer
+				launchPos->Set_Translation(launchPos->Get_Translation() * UAMen_size(getDrawable()));
 
 			DUMPMATRIX3D(launchPos);
 		}
@@ -4265,6 +5318,9 @@ Bool W3DModelDraw::handleWeaponFireFX(WeaponSlotType wslot, Int specificBarrelTo
 		}
 	}
 
+	if (info.m_recoilBone && info.m_fxBone)
+		uaShotRocks(info.m_fxBone);
+
 	if (info.m_recoilBone || info.m_muzzleFlashBone)
 	{
 		//DEBUG_LOG(("START muzzleflash %08lx for Draw %08lx state %s at frame %d",info.m_muzzleFlashBone,this,m_curState->m_description.str(),TheGameLogic->getFrame()));
@@ -4283,6 +5339,7 @@ Bool W3DModelDraw::handleWeaponFireFX(WeaponSlotType wslot, Int specificBarrelTo
 			}
 		}
 		WeaponRecoilInfo& recoil = m_weaponRecoilInfoVec[wslot][specificBarrelToUse];
+		recoil.m_quick = recoil.m_state != WeaponRecoilInfo::IDLE;
 		recoil.m_state = WeaponRecoilInfo::RECOIL_START;
 		recoil.m_recoilRate = getW3DModelDrawModuleData()->m_initialRecoil;
 		if (info.m_muzzleFlashBone != 0)
@@ -4447,6 +5504,9 @@ void W3DModelDraw::updateProjectileClipStatus( UnsignedInt shotsRemaining, Unsig
 {
 	if ((getW3DModelDrawModuleData()->m_projectileBoneFeedbackEnabledSlots & (1 << slot)) == 0)
 		return; // Only if specified.
+
+	if (getW3DModelDrawModuleData()->m_uaVolleyLauncher)
+		return;	// UA build: uaUpdateVolley() does it, also while nothing is attacked
 
 	doHideShowProjectileObjects( shotsRemaining, maxShots, slot );// Means effectively, show m of n.
 }

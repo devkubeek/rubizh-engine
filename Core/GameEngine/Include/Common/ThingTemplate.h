@@ -29,6 +29,7 @@
 
 #pragma once
 
+#include "GameClient/UALabelText.h"
 #include "Common/SimulationValue.h"
 
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
@@ -606,6 +607,7 @@ public:
 
 	Real getFactoryExitWidth() const { return m_factoryExitWidth; }
 	Real getFactoryExtraBibWidth() const { return m_factoryExtraBibWidth; }
+	const Real *uaSoftEdge() const { return m_uaSoftEdge; }	///< UA build: front, back, left (+y), right (-y): so much of the ground box is yard that vehicles drive over
 
 	void setCopiedFromDefault();
 
@@ -673,7 +675,7 @@ private:
 private:
 
 	// ---- Strings
-	UnicodeString			m_displayName;			///< UI display for onscreen display
+	UALabelText				m_displayName;			///< UI display for onscreen display
 	AsciiString				m_nameString;					///< name of this thing template
 	AsciiString				m_defaultOwningSide;	///< default owning side (owning player is inferred)
 	AsciiString				m_commandSetString;
@@ -734,6 +736,7 @@ private:
 	Real					m_placementViewAngle;				///< when placing buildings this will be the angle of the building when "floating" at the mouse
 	Real					m_factoryExitWidth;					///< when placing buildings this will be the width of the reserved exit area on the right side.
 	Real					m_factoryExtraBibWidth;					///< when placing buildings this will be the width of the reserved exit area on the right side.
+	Real					m_uaSoftEdge[4];								///< UASoftEdge = front back left right
 	Real					m_buildTime;									///< Seconds to build
 	Real					m_assetScale;
 	Real					m_instanceScaleFuzziness; ///< scale randomization tolerance to init for each Drawable instance,

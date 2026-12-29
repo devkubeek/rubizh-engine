@@ -35,6 +35,7 @@ public:
 		IgnoreHaltedGame = 1<<1, ///< Ignore halted game for the query
 	};
 
+	static Real UA_Step;		///< self-test, word "film": seconds every picture takes, however long it was drawn; 0 = the real time
 	FramePacer();
 	~FramePacer();
 
@@ -82,6 +83,7 @@ protected:
 	Int m_logicTimeScaleFPS; ///< Maximum frames per second for logic time scale
 
 	Real m_updateTime; ///< Last update delta time in seconds
+	Real m_uaPhase = 1.0f;	///< UA build: the same without the limit of 1, what is over goes into the next step
 	Real m_logicFramePhase; ///< How far the current render step reaches into the current logic frame, ranging 0 to 1.
 
 	Bool m_enableFpsLimit;

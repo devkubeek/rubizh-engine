@@ -36,6 +36,7 @@
 #include "W3DDevice/GameClient/Module/W3DModelDraw.h"
 #include "WW3D2/hanim.h"
 #include "WW3D2/rendobj.h"
+#include "W3DDevice/GameClient/UARunningGear.h"
 #include "WW3D2/part_emt.h"
 
 //-------------------------------------------------------------------------------------------------
@@ -104,6 +105,7 @@ protected:
 	enum { DustEffect, DirtEffect, PowerslideEffect };
 	ParticleSystemID m_truckEffectIDs[3];
 
+	Real						m_wheelRadius;		///< UA build: of the wheels of this model, 0 if it has none
 	Real						m_frontWheelRotation;
 	Real						m_rearWheelRotation;
 	Real						m_midFrontWheelRotation;
@@ -121,6 +123,12 @@ protected:
 	//And some more
 	Int							m_midMidLeftTireBone;
 	Int							m_midMidRightTireBone;
+
+	// UA build: wheels the rules do not name (long tanks have seven a side) turn with the rear ones.
+	enum { MAX_MORE_TIRES = 8 };
+	Int							m_moreTireBone[MAX_MORE_TIRES];
+	Int							m_moreTires;
+	UATracks				m_tracks;		///< UA build: tracks of a machine drawn as a truck
 
 	Int							m_cabBone;
 	Real						m_curCabRotation;

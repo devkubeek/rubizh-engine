@@ -126,7 +126,7 @@ void populateAIStrategyComboBox( GameWindow *comboBox, Color textColor, AIGameMo
 		const AIStrategyDescriptor *desc = list[i];
 		if( desc == nullptr || desc->slotState == kNoAISlotState || !isAIStrategyEnabledForMode( *desc, mode ) || desc->displayName == nullptr )
 			continue;
-		const Int idx = GadgetComboBoxAddEntry( comboBox, UnicodeString( desc->displayName ), textColor );
+		const Int idx = GadgetComboBoxAddEntry( comboBox, UnicodeString( desc->displayName() ), textColor );
 		if( idx >= 0 )
 		{
 			GadgetComboBoxSetItemData( comboBox, idx, (void *)(intptr_t)desc->slotState );

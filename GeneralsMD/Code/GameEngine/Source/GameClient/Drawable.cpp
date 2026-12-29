@@ -55,6 +55,7 @@
 #include "GameLogic/ExperienceTracker.h"
 #include "GameLogic/GameLogic.h"		// for logic frame count
 #include "GameLogic/Object.h"
+#include "GameLogic/UAGate.h"
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/BodyModule.h"
@@ -65,8 +66,13 @@
 #include "GameLogic/Module/StickyBombUpdate.h"
 #include "GameLogic/Module/BattlePlanUpdate.h"
 #include "GameLogic/ScriptEngine.h"
+#include "GameLogic/TerrainLogic.h"
 #include "GameLogic/Weapon.h"
 
+#include "GameClient/UABars.h"
+#include "GameClient/UAUnits.h"
+#include "GameClient/UAHud.h"
+#include "GameClient/UAMoment.h"
 #include "GameClient/Anim2D.h"
 #include "GameClient/ControlBar.h"
 #include "GameClient/Display.h"
@@ -81,6 +87,15 @@
 #include "GameClient/LanguageFilter.h"
 #include "GameClient/Shadow.h"
 #include "GameClient/GameText.h"
+#include "GameClient/UADroneMotion.h"
+#include "GameLogic/UARide.h"
+#include "GameClient/UAWeather.h"
+#include "GameLogic/UABlast.h"
+#include "GameLogic/UATourniquet.h"
+#include "GameLogic/UADoorway.h"
+#include "GameLogic/UADig.h"
+#include "GameLogic/UAPontoon.h"
+#include "GameClient/UALang.h"
 
 #include "WW3D2/ww3d.h"
 
@@ -419,6 +434,10 @@ Drawable::Drawable( const ThingTemplate *thingTemplate, DrawableStatusBits statu
 
 	m_locoInfo = nullptr;
 	m_physicsXform = nullptr;
+	m_uaDrone = nullptr;
+	m_uaBorn = TheGameLogic ? TheGameLogic->getFrame() : 0;
+	m_uaFrame = 0xfffffff0u;
+	m_uaShift.zero();
 
 	// sanity
 	if( TheGameClient == nullptr || thingTemplate == nullptr )
@@ -449,6 +468,7 @@ Drawable::Drawable( const ThingTemplate *thingTemplate, DrawableStatusBits statu
 
 	m_hidden = false;
 	m_hiddenByStealth = false;
+	m_uaInside = FALSE;
 	m_secondMaterialPassOpacity = 0.0f;
 	m_drawableFullyObscuredByShroud = false;
 
@@ -597,6 +617,7 @@ Drawable::~Drawable()
 	m_locoInfo = nullptr;
 
 	delete m_physicsXform;
+	UADroneMotion_free(m_uaDrone);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1096,6 +1117,84 @@ Real Drawable::getScale () const
 }
 
 //-------------------------------------------------------------------------------------------------
+// UA build: a little blood. Models of soldiers may hold up to six hidden meshes BLOOD1 to BLOOD6, each a spot in another place. Which of them a man
+// shows, if any, comes from his number; whom an explosion hits shows them only once he is on the ground.
+// Under one dead man in three a pool spreads on the ground after he has fallen: marks 7 and 8 of the scorch texture. Pictures only, the logic never sees it.
+static std::map<DrawableID, UnsignedInt> s_uaPools;		///< who still gets his pool, and on which logic frame
+
+static std::map<DrawableID, UnsignedInt> s_uaSpots;		///< whose spots come later, and on which logic frame
+
+static void uaSpots(Drawable *draw, Int count)
+{
+	const UnsignedInt h = (UnsignedInt)draw->getID() * 2654435761u >> 8;
+	const Int first = h % 6, second = (first + 1 + h / 6 % 5) % 6;
+	for (Int i = 0; i < 6; ++i)
+	{
+		AsciiString name;
+		name.format("BLOOD%d", i + 1);
+		draw->showSubObject(name, (i == first && count > 0) || (i == second && count > 1));
+	}
+	draw->updateSubObjects();
+}
+
+/// none on two men in five, one on two, two on the last; a wounded man who lives never has more than one
+static Int uaSpotCount(const Drawable *draw, Bool dead)
+{
+	const UnsignedInt h = ((UnsignedInt)draw->getID() * 2246822519u >> 9) % 5;
+	return h < 2 ? 0 : h < 4 || !dead ? 1 : 2;
+}
+
+static void uaSpotsLater(Drawable *draw)
+{
+	std::map<DrawableID, UnsignedInt>::iterator it = s_uaSpots.find(draw->getID());
+	if (it == s_uaSpots.end() || TheGameLogic->getFrame() < it->second)
+		return;
+	const Bool stale = TheGameLogic->getFrame() > it->second + 10 * LOGICFRAMES_PER_SECOND;
+	s_uaSpots.erase(it);
+	const Object *obj = draw->getObject();
+	if (!stale && obj && obj->getBodyModule())
+		uaSpots(draw, uaSpotCount(draw, obj->isEffectivelyDead()));
+}
+
+static void uaBloodOf(Drawable *draw, BodyDamageType state)
+{
+	const Object *obj = draw->getObject();
+	if (!obj || !obj->isKindOf(KINDOF_INFANTRY))
+		return;
+
+	const Bool dead = state == BODY_RUBBLE;
+	const DamageInfo *last = obj->getBodyModule() ? obj->getBodyModule()->getLastDamageInfo() : nullptr;
+	const Bool dry = last && (last->in.m_deathType == DEATH_BURNED || last->in.m_deathType == DEATH_POISONED ||
+		last->in.m_deathType == DEATH_POISONED_BETA || last->in.m_deathType == DEATH_POISONED_GAMMA);
+
+	s_uaSpots.erase(draw->getID());
+	if (state == BODY_PRISTINE || (dead && dry))
+		uaSpots(draw, 0);
+	else if ((UABlast_here() || (last && last->in.m_deathType == DEATH_EXPLODED)) && !TheGameLogic->isLoadingMap())
+		s_uaSpots[draw->getID()] = TheGameLogic->getFrame() + 35 + (UnsignedInt)draw->getID() * 7 % 40;
+	else
+		uaSpots(draw, uaSpotCount(draw, dead));
+
+	if (dead && !dry && !TheGameLogic->isLoadingMap() && GameClientRandomValue(0, 2) == 0)
+		s_uaPools[draw->getID()] = TheGameLogic->getFrame() + 2 * LOGICFRAMES_PER_SECOND;
+}
+
+static void uaPoolOf(Drawable *draw)
+{
+	std::map<DrawableID, UnsignedInt>::iterator it = s_uaPools.find(draw->getID());
+	if (it == s_uaPools.end() || TheGameLogic->getFrame() < it->second)
+		return;
+
+	// a frame far ahead is left over from the match before
+	const Bool stale = TheGameLogic->getFrame() > it->second + 10 * LOGICFRAMES_PER_SECOND;
+	s_uaPools.erase(it);
+	const Coord3D *pos = draw->getPosition();
+	if (stale || !TheTerrainLogic || TheTerrainLogic->isUnderwater(pos->x, pos->y) || pos->z > TheTerrainLogic->getGroundHeight(pos->x, pos->y) + 2.0f)
+		return;
+	TheGameClient->addScorch(pos, GameClientRandomValueReal(6.5f, 9.0f), (Scorches)GameClientRandomValue(6, 7));
+}
+
+//-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
 void Drawable::reactToBodyDamageStateChange(BodyDamageType newState)
 {
@@ -1115,6 +1214,8 @@ void Drawable::reactToBodyDamageStateChange(BodyDamageType newState)
 	clearAndSetModelConditionFlags(
 		MAKE_MODELCONDITION_MASK3(MODELCONDITION_DAMAGED, MODELCONDITION_REALLY_DAMAGED, MODELCONDITION_RUBBLE),
 		newDamage);
+
+	uaBloodOf(this, newState);
 
   // When loading map, ambient sound starting is handled by onLevelStart(), so that we can
   // correctly react to customizations
@@ -1161,6 +1262,11 @@ void Drawable::updateDrawable(Real timeScale)
 
 	UnsignedInt now = TheGameLogic->getFrame();
 	Object *obj = getObject();
+
+	if (!s_uaPools.empty())
+		uaPoolOf(this);
+	if (!s_uaSpots.empty())
+		uaSpotsLater(this);
 
 	{
 		for (ClientUpdateModule** cu = getClientUpdateModules(); cu && *cu; ++cu)
@@ -1274,7 +1380,9 @@ void Drawable::updateDrawable(Real timeScale)
 			if (m_colorTintEnvelope == nullptr)
 				m_colorTintEnvelope = newInstance(TintEnvelope);
 
-      m_colorTintEnvelope->play( isKindOf( KINDOF_INFANTRY) ? &FRENZY_COLOR_INFANTRY:&FRENZY_COLOR, 30, 30, SUSTAIN_INDEFINITELY);
+			// Rubizh: the row above the portrait shows this effect; in our light the old tint painted the whole machine red
+			static const RGBColor breath = { 0.05f, -0.03f, -0.04f };
+			m_colorTintEnvelope->play( UAHud_on() ? &breath : isKindOf( KINDOF_INFANTRY) ? &FRENZY_COLOR_INFANTRY:&FRENZY_COLOR, 30, 30, SUSTAIN_INDEFINITELY);
 
     }
 //		else if ( testTintStatus( TINT_STATUS_POISONED) )
@@ -1322,8 +1430,10 @@ void Drawable::updateDrawable(Real timeScale)
   // to see if they are in range. But this messes up non-looping sounds -- they keep looping!
   // End result: a hack of testing the looping bit and only restarting the sound if the looping
   // bit is on and the loop count is 0 (loop forever).
-  if( m_ambientSound && m_ambientSoundEnabled && m_ambientSoundEnabledFromScript &&
-      !m_ambientSound->getEventName().isEmpty() && !m_ambientSound->isCurrentlyPlaying() )
+  // UA build: a sound that was turned down because too many of its kind play already asks again now and then, not in every picture;
+  // eighty small drones asked 5000 times a second.
+  if( (TheGameClient->getFrame() + (UnsignedInt)getID()) % 16 == 0 && m_ambientSound && m_ambientSoundEnabled && m_ambientSoundEnabledFromScript &&
+      !m_ambientSound->getEventName().isEmpty() && !m_ambientSound->isCurrentlyPlaying() && !UADroneMotion_rests(this) )
   {
     const AudioEventInfo * eventInfo = m_ambientSound->getAudioEventInfo();
 
@@ -1387,6 +1497,34 @@ void Drawable::flashAsSelected( const RGBColor *color ) ///< drawable takes care
 }
 
 //-------------------------------------------------------------------------------------------------
+void Drawable::uaGlide( Matrix3D *mtx )
+{
+	m_uaShift.zero();
+	const Object *obj = getObject();
+	if (!UAWeather_active() || !obj || obj->isKindOf(KINDOF_PROJECTILE) || !(obj->isKindOf(KINDOF_VEHICLE) || obj->isKindOf(KINDOF_INFANTRY)))
+		return;
+	const UnsignedInt frame = TheGameLogic->getFrame();
+	if (frame != m_uaFrame)
+	{
+		m_uaFrom = frame == m_uaFrame + 1 ? m_uaTo : *mtx;		// it was not drawn a step ago: nothing to come from
+		m_uaFrame = frame;
+	}
+	m_uaTo = *mtx;
+	if (m_uaFrom == m_uaTo)
+		return;
+	const Vector3 a = m_uaFrom.Get_Translation(), b = m_uaTo.Get_Translation();
+	// put somewhere else, or so fast that its smoke would not find it
+	if ((b - a).Length2() > 8.0f * 8.0f)
+		return;
+	// turned round in one step: a wounded man who is rolled over, his pose does the rest
+	if (Vector3::Dot_Product(m_uaFrom.Get_X_Vector(), m_uaTo.Get_X_Vector()) < -0.7f && obj->isKindOf(KINDOF_INFANTRY))
+		return;
+	Matrix3D::Lerp(m_uaFrom, m_uaTo, TheFramePacer->getLogicFramePhase(), *mtx);
+	const Vector3 at = mtx->Get_Translation();
+	m_uaShift.set(at.X - b.X, at.Y - b.Y, at.Z - b.Z);
+}
+
+//-------------------------------------------------------------------------------------------------
 void Drawable::applyPhysicsXform(Matrix3D* mtx)
 {
 	if (m_physicsXform != nullptr)
@@ -1414,25 +1552,93 @@ void Drawable::applyPhysicsXform(Matrix3D* mtx)
 		const Real interpYaw = WWMath::Lerp(m_physicsXform->m_prevTotalYaw, m_physicsXform->m_totalYaw, t);
 		const Real interpZ = WWMath::Lerp(m_physicsXform->m_prevTotalZ, m_physicsXform->m_totalZ, t);
 
-		mtx->Translate(0.0f, 0.0f, interpZ);
+		const Real middle = UADroneMotion_middle(m_uaDrone);
+		mtx->Translate(0.0f, 0.0f, interpZ + middle);
 		mtx->Rotate_Y( interpPitch );
 		mtx->Rotate_X( -interpRoll );
 		mtx->Rotate_Z( interpYaw );
+		if (middle != 0.0f)
+			mtx->Translate(0.0f, 0.0f, -middle);
 	}
 }
 
 //-------------------------------------------------------------------------------------------------
+/// UA build: the look of a machine that the ground threw into the air (UAJump.h): the nose follows the flight, the wheels hang down
+Bool Drawable::uaFlightXform(PhysicsXformInfo& info)
+{
+	const Object *obj = getObject();
+	const PhysicsBehavior *physics = obj ? obj->getPhysics() : nullptr;
+	const Locomotor *locomotor = getLocomotor();
+	if (!physics || !physics->uaFlies() || !locomotor)
+		return FALSE;
+	if (m_locoInfo == nullptr)
+		m_locoInfo = newInstance(DrawableLocoInfo);
+	const Real FOLLOWS = 0.10f, STEEP = 0.8f;
+	const Coord3D *vel = physics->getVelocity();
+	const Real along = -atan2f(vel->z, sqrtf(vel->x * vel->x + vel->y * vel->y)) * STEEP;
+	m_locoInfo->m_pitch += (along - m_locoInfo->m_pitch) * FOLLOWS;
+	m_locoInfo->m_roll *= 0.97f;
+	m_locoInfo->m_accelerationPitch *= 0.9f;
+	m_locoInfo->m_accelerationRoll *= 0.9f;
+	m_locoInfo->m_pitchRate = m_locoInfo->m_rollRate = m_locoInfo->m_accelerationPitchRate = m_locoInfo->m_accelerationRollRate = 0.0f;
+	if (locomotor->hasSuspension())
+	{
+		TWheelInfo &w = m_locoInfo->m_wheelInfo;
+		const Real hang = locomotor->getMaxWheelExtension();
+		w.m_framesAirborne = 0;
+		++w.m_framesAirborneCounter;
+		w.m_frontLeftHeightOffset += (hang - w.m_frontLeftHeightOffset) * 0.3f;
+		w.m_frontRightHeightOffset += (hang - w.m_frontRightHeightOffset) * 0.3f;
+		w.m_rearLeftHeightOffset += (hang - w.m_rearLeftHeightOffset) * 0.3f;
+		w.m_rearRightHeightOffset += (hang - w.m_rearRightHeightOffset) * 0.3f;
+	}
+	info.m_totalPitch = m_locoInfo->m_pitch + m_locoInfo->m_accelerationPitch;
+	info.m_totalRoll = m_locoInfo->m_roll + m_locoInfo->m_accelerationRoll;
+	info.m_totalZ = 0.0f;
+	return TRUE;
+}
+
+//-------------------------------------------------------------------------------------------------
+//-------------------------------------------------------------------------------------------------
+Bool Drawable::uaGround(Real *pitch, Real *roll, Real *height) const
+{
+	if (!m_locoInfo)
+		return FALSE;
+	const UARideLean &ride = m_locoInfo->m_uaRide;
+	*pitch = m_locoInfo->m_pitch + ride.bumpPitch;
+	*roll = m_locoInfo->m_roll + ride.bumpRoll;
+	*height = getPosition()->z + ride.lift;
+	return TRUE;
+}
+
+//-------------------------------------------------------------------------------------------------
+void Drawable::uaLean(Real *pitch, Real *roll) const
+{
+	*pitch = m_physicsXform ? m_physicsXform->m_totalPitch : 0.0f;
+	*roll = m_physicsXform ? m_physicsXform->m_totalRoll : 0.0f;
+}
+
 //-------------------------------------------------------------------------------------------------
 Bool Drawable::calcPhysicsXform(PhysicsXformInfo& info)
 {
 	Bool hasPhysicsXform = false;
 
-	if (const Locomotor *locomotor = getLocomotor())
+	if (UADroneMotion_step(this, m_uaDrone, m_uaBorn, &info.m_totalPitch, &info.m_totalRoll, &info.m_totalZ))
+	{
+		info.m_totalYaw = 0.0f;
+		hasPhysicsXform = true;
+	}
+	else if (uaFlightXform(info))
+		hasPhysicsXform = true;
+	else if (const Locomotor *locomotor = getLocomotor())
 	{
 		switch (locomotor->getAppearance())
 		{
 			case LOCO_WHEELS_FOUR:
-				calcPhysicsXformWheels(locomotor, info);
+				if (!locomotor->hasSuspension() && UARide_on(getObject()))		// UA build: a tank whose rules say wheels
+					calcPhysicsXformTreads(locomotor, info);
+				else
+					calcPhysicsXformWheels(locomotor, info);
 				hasPhysicsXform = true;
 				break;
 			case LOCO_MOTORCYCLE:
@@ -1809,6 +2015,25 @@ void Drawable::calcPhysicsXformTreads( const Locomotor *locomotor, PhysicsXformI
 
 
 
+	// UA build: a hull with weight on its springs instead of the stiff one below
+	const Bool ride = UARide_on(obj);
+	if (ride)
+	{
+		const Bool onGround = overlapZ <= 0.0f && m_locoInfo->m_overlapZ <= 0.0f;
+		UARide_lean(this, obj, locomotor->uaTopSpeed(), onGround, m_locoInfo);
+		if (!onGround)
+		{
+			const Real goalPitch = (normal.x * dir->x + normal.y * dir->y) * (PI/2.0f), goalRoll = (normal.x * perp.x + normal.y * perp.y) * (PI/2.0f);
+			m_locoInfo->m_pitchRate = (goalPitch - m_locoInfo->m_pitch) * 0.2f;
+			m_locoInfo->m_rollRate = (goalRoll - m_locoInfo->m_roll) * 0.2f;
+			m_locoInfo->m_pitch += m_locoInfo->m_pitchRate;
+			m_locoInfo->m_roll += m_locoInfo->m_rollRate;
+		}
+		info.m_totalPitch = m_locoInfo->m_pitch + m_locoInfo->m_accelerationPitch;
+		info.m_totalRoll = m_locoInfo->m_roll + m_locoInfo->m_accelerationRoll;
+	}
+	else
+	{
 	Real dot = normal.x * dir->x + normal.y * dir->y;
 	Real groundPitch = dot * (PI/2.0f);
 
@@ -1864,6 +2089,8 @@ void Drawable::calcPhysicsXformTreads( const Locomotor *locomotor, PhysicsXformI
 	else if (m_locoInfo->m_accelerationRoll < -ACCEL_PITCH_LIMIT)
 		m_locoInfo->m_accelerationRoll = -ACCEL_PITCH_LIMIT;
 
+	}
+
 	// adjust z
 	if (overlapZ > m_locoInfo->m_overlapZ)
 	{
@@ -1887,7 +2114,7 @@ void Drawable::calcPhysicsXformTreads( const Locomotor *locomotor, PhysicsXformI
 		m_locoInfo->m_overlapZ = 0.0f;
 		m_locoInfo->m_overlapZVel = 0.0f;
 	}
-	info.m_totalZ = ztmp;
+	info.m_totalZ = ride ? ztmp + m_locoInfo->m_uaRide.lift : ztmp;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2027,6 +2254,10 @@ void Drawable::calcPhysicsXformWheels( const Locomotor *locomotor, PhysicsXformI
 	m_locoInfo->m_pitch += m_locoInfo->m_pitchRate * UNIFORM_AXIAL_DAMPING;
 	m_locoInfo->m_roll += m_locoInfo->m_rollRate   * UNIFORM_AXIAL_DAMPING;
 
+	// UA build: the nose dips when it comes down from a jump
+	if (DO_WHEELS && m_locoInfo->m_wheelInfo.m_framesAirborneCounter > 6)
+		m_locoInfo->m_accelerationPitchRate += 0.10f;
+
 	// process chassis acceleration dynamics - damp back towards zero
 
 	m_locoInfo->m_accelerationPitchRate += ((-PITCH_STIFFNESS * (m_locoInfo->m_accelerationPitch)) + (-PITCH_DAMPING * m_locoInfo->m_accelerationPitchRate));		// spring/damper
@@ -2038,6 +2269,20 @@ void Drawable::calcPhysicsXformWheels( const Locomotor *locomotor, PhysicsXformI
 	// compute total pitch and roll of tank
 	info.m_totalPitch = m_locoInfo->m_pitch + m_locoInfo->m_accelerationPitch;
 	info.m_totalRoll = m_locoInfo->m_roll + m_locoInfo->m_accelerationRoll;
+
+	// UA build: craters and trenches, on springs of their own
+	Real bumpLift = 0.0f;
+	if (UARide_on(obj))
+	{
+		UARideLean &ride = m_locoInfo->m_uaRide;
+		Real bumpPitch, bumpRoll;
+		UARide_bumps(this, obj, &ride, &bumpPitch, &bumpRoll);
+		groundPitch += bumpPitch;
+		groundRoll += bumpRoll;
+		info.m_totalPitch += ride.bumpPitch;
+		info.m_totalRoll += ride.bumpRoll;
+		bumpLift = ride.lift;
+	}
 
 	if (physics->isMotive())
 	{
@@ -2061,7 +2306,7 @@ void Drawable::calcPhysicsXformWheels( const Locomotor *locomotor, PhysicsXformI
 	else if (m_locoInfo->m_accelerationRoll < -ACCEL_PITCH_LIMIT)
 		m_locoInfo->m_accelerationRoll = -ACCEL_PITCH_LIMIT;
 
-	info.m_totalZ = 0;
+	info.m_totalZ = bumpLift;
 
 	// Calculate suspension info.
 	Real length = obj->getGeometryInfo().getMajorRadius();
@@ -2654,6 +2899,7 @@ void Drawable::draw()
 
 	// call the database defined draw action method
 	Matrix3D transformMtx = *getTransformMatrix();
+	uaGlide(&transformMtx);
 	if (!isInstanceIdentity())
 	{
 #ifdef ALLOW_TEMPORARIES
@@ -2666,6 +2912,14 @@ void Drawable::draw()
 	if (TheGlobalData->m_showClientPhysics && getObject() && !getObject()->isDisabledByType( DISABLED_HELD ))
 	{
 		applyPhysicsXform(&transformMtx);
+	}
+	UABlast_draw(getObject(), &transformMtx);		// UA build: men thrown by an explosion
+	UADig_sink(getObject(), &transformMtx);		// UA build: men stand in the small trench, not on it
+	const Bool inside = UADoorway_draw(getObject(), &transformMtx);		// UA build: and are not seen before they are in the door of their carrier
+	if (inside != m_uaInside)
+	{
+		m_uaInside = inside;
+		updateHiddenStatus();
 	}
 
 	for (DrawModule** dm = getDrawModules(); *dm; ++dm)
@@ -2688,11 +2942,13 @@ static Bool computeHealthRegion( const Drawable *draw, IRegion2D& region )
 		return FALSE;
 
 	const Object *obj = draw->getObject();
-	if( obj == nullptr )
+	if( obj == nullptr || draw->uaInside() )
 		return FALSE;
 
 	Coord3D p;
 	obj->getHealthBoxPosition(p);
+	const Coord3D &shift = draw->uaShift();
+	p.x += shift.x; p.y += shift.y; p.z += shift.z;
 	ICoord2D screenCenter;
 	if( !TheTacticalView->worldToScreen( &p, &screenCenter ) )
 		return FALSE;
@@ -2728,6 +2984,11 @@ static Bool computeHealthRegion( const Drawable *draw, IRegion2D& region )
 
 // ------------------------------------------------------------------------------------------------
 
+Bool Drawable::uaBarPlace( IRegion2D *bar ) const
+{
+	return computeHealthRegion(this, *bar);
+}
+
 Bool Drawable::drawsAnyUIText()
 {
 	if (!isSelected())
@@ -2759,7 +3020,7 @@ Bool Drawable::drawsAnyUIText()
 // ------------------------------------------------------------------------------------------------
 void Drawable::drawIconUI()
 {
-	if( TheGameLogic->getDrawIconUI() && (TheScriptEngine->getFade()==ScriptEngine::FADE_NONE) )
+	if( TheGameLogic->getDrawIconUI() && !UAMoment_end() && (TheScriptEngine->getFade()==ScriptEngine::FADE_NONE) )
 	{
 		IRegion2D healthBarRegionStorage;
 		const IRegion2D* healthBarRegion = nullptr;
@@ -2914,7 +3175,9 @@ void Drawable::drawAmmo( const IRegion2D *healthBarRegion )
 	pos.x += TheGlobalData->m_ammoPipWorldOffset.x;
 	pos.y += TheGlobalData->m_ammoPipWorldOffset.y;
 	pos.z += TheGlobalData->m_ammoPipWorldOffset.z + obj->getGeometryInfo().getMaxHeightAbovePosition();
-	if( !TheTacticalView->worldToScreen( &pos, &screenCenter ) )
+	// UA build: the pips start at the health bar. At the edge of the screen the point of the bar can be outside while this one is still
+	// inside, then there is no bar: a selected Bayraktar that left the picture took the game down (28 Dec 2026)
+	if( !healthBarRegion || !TheTacticalView->worldToScreen( &pos, &screenCenter ) )
 		return;
 
 	Real bounding = obj->getGeometryInfo().getBoundingSphereRadius() * scale;
@@ -2981,7 +3244,9 @@ void Drawable::drawContained( const IRegion2D *healthBarRegion )
 	pos.x += TheGlobalData->m_containerPipWorldOffset.x;
 	pos.y += TheGlobalData->m_containerPipWorldOffset.y;
 	pos.z += TheGlobalData->m_containerPipWorldOffset.z + obj->getGeometryInfo().getMaxHeightAbovePosition();
-	if( !TheTacticalView->worldToScreen( &pos, &screenCenter ) )
+	// UA build: the pips start at the health bar. At the edge of the screen the point of the bar can be outside while this one is still
+	// inside, then there is no bar: a selected Bayraktar that left the picture took the game down (28 Dec 2026)
+	if( !healthBarRegion || !TheTacticalView->worldToScreen( &pos, &screenCenter ) )
 		return;
 
 	Real bounding = obj->getGeometryInfo().getBoundingSphereRadius() * scale;
@@ -3129,7 +3394,7 @@ void Drawable::drawUIText()
 
 	Color color = TheDrawGroupInfo->m_usePlayerColor ? owner->getPlayerColor() : TheDrawGroupInfo->m_colorForText;
 
-	if (groupNum > NO_HOTKEY_SQUAD && groupNum < NUM_HOTKEY_SQUADS )
+	if (groupNum > NO_HOTKEY_SQUAD && groupNum < NUM_HOTKEY_SQUADS && !UAHud_fixedCamera())	// UA build: there the plate of the group has it
 	{
 		Int xPos = healthBarRegion->lo.x;
 		Int yPos = healthBarRegion->lo.y;
@@ -3212,6 +3477,13 @@ void Drawable::drawHealing(const IRegion2D* healthBarRegion)
 
 			showHealing = TRUE;
 	}
+	// Rubizh: in a great battle nearly everybody is being mended somewhere, so the cross stands only where it matters
+	if (showHealing && UAHud_on() && !isSelected() && body->getHealth() > 0.35f * body->getMaxHealth())
+		showHealing = FALSE;
+
+	// a tourniquet has a sign of its own beside the health bar
+	if (showHealing && UATourniquet_left(obj->getID()))
+		showHealing = FALSE;
 
 	// based on our own kind of we have certain icons to display at a size scale
 	Real scale;
@@ -3263,6 +3535,13 @@ void Drawable::drawHealing(const IRegion2D* healthBarRegion)
 				frameHeight = REAL_TO_INT((INT_TO_REAL(size) / INT_TO_REAL(frameWidth)) * frameHeight);
 				frameWidth = size;
 #endif
+				// UA build: a small sign, the same part of every screen from every height (Kubeek: they were too big)
+				const Real most = 14.0f * TheDisplay->getHeight() / 720.0f;
+				if (UAHud_fixedCamera() && frameHeight > most)
+				{
+					frameWidth = REAL_TO_INT( frameWidth * most / frameHeight );
+					frameHeight = REAL_TO_INT( most );
+				}
 				// given our scaled width and height we need to find the top left point to draw the image at
 				ICoord2D screen;
 				screen.x = REAL_TO_INT( healthBarRegion->lo.x + (barWidth * 0.75f) - (frameWidth * 0.5f) );
@@ -3292,7 +3571,8 @@ void Drawable::drawEnthusiastic(const IRegion2D* healthBarRegion)
 	//
 	// only display if have enthusiasm
 
-	if( obj->testWeaponBonusCondition( WEAPONBONUSCONDITION_ENTHUSIASTIC ) == TRUE &&
+	// (Rubizh: it hung over half of an army for the whole match and covered the machines; the row above the portrait shows it)
+	if( !UAHud_on() && obj->testWeaponBonusCondition( WEAPONBONUSCONDITION_ENTHUSIASTIC ) == TRUE &&
 			healthBarRegion != nullptr )
 	{
 
@@ -3653,7 +3933,8 @@ void Drawable::drawConstructPercent( const IRegion2D *healthBarRegion )
 	// this data is in an attached object
 	Object *obj = getObject();
 
-	if( obj == nullptr || !obj->getStatusBits().test( OBJECT_STATUS_UNDER_CONSTRUCTION ) ||
+	const Int uaPontoon = obj && !obj->isEffectivelyDead() ? UAPontoon_left(obj) : 0;	// UA build: a pontoon bridge is laid, nobody can drive over it yet
+	if( obj == nullptr || (!uaPontoon && !obj->getStatusBits().test( OBJECT_STATUS_UNDER_CONSTRUCTION )) ||
 			obj->getStatusBits().test( OBJECT_STATUS_SOLD ) )
 	{
 		// no object, or we are now complete get rid of the string if we have one
@@ -3683,7 +3964,18 @@ void Drawable::drawConstructPercent( const IRegion2D *healthBarRegion )
 	}
 
 	// set the string if the value has changed
-	if( m_lastConstructDisplayed != obj->getConstructionPercent() )
+	if( uaPontoon )
+	{
+		const Int seconds = (uaPontoon + LOGICFRAMES_PER_SECOND - 1) / LOGICFRAMES_PER_SECOND;
+		if( m_lastConstructDisplayed != (Real)seconds )
+		{
+			UnicodeString buffer;
+			buffer.format( UA_T(L"\u0413\u043e\u0442\u043e\u0432\u0430 \u0437\u0430 0:%02d", L"Ready in 0:%02d"), seconds );
+			m_constructDisplayString->setText( buffer );
+			m_lastConstructDisplayed = (Real)seconds;
+		}
+	}
+	else if( m_lastConstructDisplayed != obj->getConstructionPercent() )
 	{
 		UnicodeString buffer;
 
@@ -3895,11 +4187,12 @@ static void uaDrawLabels(const Drawable *draw, const IRegion2D *region)
 		}
 	}
 
-	// the one selected thing: what it is
-	if (draw->isSelected() && TheInGameUI->getSelectCount() == 1)
+	// the one selected thing: what it is. A machine of a unit has the plate of the unit there, and its name in the bar
+	if (draw->isSelected() && TheInGameUI->getSelectCount() == 1 && UAUnits_numberOf(obj->getID()) <= 0)
 	{
 		const UnicodeString &name = obj->getTemplate()->getDisplayName();
 		static DisplayString *s_name = nullptr;
+		bottom = min(bottom, UABars_top(region));		// above the numbers that stand over the bar
 		if (!name.isEmpty())
 			uaDrawLabel(s_name, name, cx, bottom, GameMakeColor(232, 230, 220, 255));
 	}
@@ -3911,6 +4204,8 @@ static void uaDrawLabels(const Drawable *draw, const IRegion2D *region)
 void Drawable::drawHealthBar(const IRegion2D* healthBarRegion)
 {
 	if (!healthBarRegion)
+		return;
+	if (UABars_add(this, healthBarRegion))	// UA build: on the Rubizh map
 		return;
 
 	//
@@ -4026,6 +4321,11 @@ void Drawable::drawHealthBar(const IRegion2D* healthBarRegion)
 		TheDisplay->drawFillRect( healthBarRegion->lo.x + 1, healthBarRegion->lo.y + 1,
 															(healthBoxWidth - 2) * healthRatio, healthBoxHeight - 2,
 															color );
+
+		// UA build: a gate tower pays for each quarter of its health
+		if (UAGate_isTower(obj))
+			for (Int i = 1; i < 4; ++i)
+				TheDisplay->drawFillRect( healthBarRegion->lo.x + healthBoxWidth * i / 4 - 1, healthBarRegion->lo.y - 1, 2, healthBoxHeight + 2, GameMakeColor(10, 12, 8, 255) );
 	}
 
 }
@@ -4322,6 +4622,7 @@ Bool Drawable::handleWeaponFireFX(WeaponSlotType wslot, Int specificBarrelToUse,
 		// adjust recoil from absolute to relative.
 		if (getObject())
 			recoilAngle -= getObject()->getOrientation();
+		recoilAmount *= UARide_kick(getObject());		// UA build
 		// flip direction 180 degrees.
 		recoilAngle += PI;
 		if (m_locoInfo)
@@ -4726,8 +5027,8 @@ void Drawable::removeFromList(Drawable **pListHead)
 //-------------------------------------------------------------------------------------------------
 void Drawable::updateHiddenStatus()
 {
-	Bool hidden = m_hidden || m_hiddenByStealth;
-	if( hidden )
+	Bool hidden = m_hidden || m_hiddenByStealth || m_uaInside;
+	if( m_hidden || m_hiddenByStealth )
 		TheInGameUI->deselectDrawable( this );
 
 	for (DrawModule** dm = getDrawModules(); *dm; ++dm)

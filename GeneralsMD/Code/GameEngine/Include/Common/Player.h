@@ -288,7 +288,9 @@ public:
 
 	// Finds a short-cut firing special power of specified type returning the first ready power or
 	// the most ready if none ready.
-	Object* findMostReadyShortcutSpecialPowerOfType( SpecialPowerType spType );
+	// exact: only this very power. Many powers share one type (every superweapon and order of the UA build is SPECIAL_SCUD_STORM),
+	// and a building carries out only its own.
+	Object* findMostReadyShortcutSpecialPowerOfType( SpecialPowerType spType, const SpecialPowerTemplate *exact = nullptr );
 
 	//Find specified thing template's most ready weapon.
 	Object* findMostReadyShortcutWeaponForThing( const ThingTemplate *thing, UnsignedInt &mostReadyPercentage );
@@ -298,7 +300,7 @@ public:
 	Bool hasAnyShortcutSpecialPower();
 
 	// Counts available shortcut special power of specified type that can fire now.
-	Int countReadyShortcutSpecialPowersOfType( SpecialPowerType spType );
+	Int countReadyShortcutSpecialPowersOfType( SpecialPowerType spType, const SpecialPowerTemplate *exact = nullptr );
 
 	/// return t if the player has the given science, either intrinsically, via specialization, or via capture.
 	Bool hasScience(ScienceType t) const;
@@ -698,6 +700,7 @@ public:
 	Int getSciencePurchasePoints() const	{ return m_sciencePurchasePoints; }
 	Int getRankLevel() const							{ return m_rankLevel; }
 	Int getSkillPointsLevelUp() const			{ return m_levelUp;	}
+	void uaLevelBounds();									///< UA build: after the levels of the armies are switched on
 	Int getSkillPointsLevelDown() const			{ return m_levelDown;	}
 	UnicodeString getGeneralName() const	{ return m_generalName; }
 	void setGeneralName( UnicodeString name ){ m_generalName = name;	}

@@ -42,13 +42,22 @@ W3DSupplyDrawModuleData::~W3DSupplyDrawModuleData()
 }
 
 //-------------------------------------------------------------------------------------------------
+/** UA: only public bones can be counted. An object whose data named the prefix but not the bones (the docks of the bases) had none to hide
+	and looked full to the end, so the prefix makes its bones public by itself. */
+static void parseSupplyBonePrefix( INI* ini, void *instance, void *store, const void* userData )
+{
+	INI::parseAsciiString( ini, instance, store, userData );
+	((W3DSupplyDrawModuleData *)instance)->m_extraPublicBones.push_back( *(AsciiString *)store );
+}
+
+//-------------------------------------------------------------------------------------------------
 void W3DSupplyDrawModuleData::buildFieldParse(MultiIniFieldParse& p)
 {
   W3DModelDrawModuleData::buildFieldParse(p);
 
 	static const FieldParse dataFieldParse[] =
 	{
-		{ "SupplyBonePrefix", INI::parseAsciiString, nullptr, offsetof(W3DSupplyDrawModuleData, m_supplyBonePrefix) },
+		{ "SupplyBonePrefix", parseSupplyBonePrefix, nullptr, offsetof(W3DSupplyDrawModuleData, m_supplyBonePrefix) },
 
 		{ nullptr, nullptr, nullptr, 0 }
 	};
@@ -61,6 +70,7 @@ W3DSupplyDraw::W3DSupplyDraw( Thing *thing, const ModuleData* moduleData ) : W3D
 {
 	m_totalBones = -1;
 	m_lastNumberShown = 0;
+	m_lastRenderObject = nullptr;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -73,10 +83,13 @@ void W3DSupplyDraw::updateDrawModuleSupplyStatus( Int maxSupply, Int currentSupp
 	W3DModelDraw::updateDrawModuleSupplyStatus( maxSupply, currentSupply );
 
 	AsciiString boneName = getW3DSupplyDrawModuleData()->m_supplyBonePrefix;
-	if( m_totalBones == -1 )
+	// UA: a building changes its model when it is finished or damaged, count and hide again then
+	// UA: none found is asked again, outside of a logic frame the engine does not know the bones yet
+	if( m_totalBones <= 0 || m_lastRenderObject != getRenderObject() )
 	{
 		m_totalBones = getDrawable()->getPristineBonePositions( boneName.str(), 1, nullptr, nullptr, INT_MAX );// The last arg is to guard the size of the arrays.  I am not passing any in, I am just counting bones.
 		m_lastNumberShown = m_totalBones;
+		m_lastRenderObject = getRenderObject();
 	}
 
 	// Figure the % of our bones we should show, and if it is a different % than last time

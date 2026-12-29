@@ -48,6 +48,7 @@
 #include "Common/version.h"  // GeneralsX @bugfix BenderAI 14/02/2026 Version class + TheVersion extern
 #include "SDL3GameEngine.h"
 #include "SDL3Device/SDL3SplashScreen.h"
+#include "UASplashPicture.h"
 #include "AudioDriver/AudioDriver.h"
 #include "GraphicsDriver/GraphicsDriver.h"
 
@@ -121,7 +122,7 @@ int main(int argc, char* argv[])
 	__argv = argv;
 
 	fprintf(stderr, "=================================================\n");
-	fprintf(stderr, " Command & Conquer Generals: Zero Hour\n");
+	fprintf(stderr, " RUBIZH\n");
 	fprintf(stderr, " SDL3 Modular Graphics & Audio Build\n");
 	fprintf(stderr, "=================================================\n\n");
 
@@ -180,7 +181,7 @@ int main(int argc, char* argv[])
 		}
 		const GeneralsX::Graphics::GraphicsDriverCaps &gfxCaps = GeneralsX::Graphics::getActiveGraphicsDriverCaps();
 		TheSDL3Window = SDL_CreateWindow(
-			"Command & Conquer Generals: Zero Hour",
+			"RUBIZH",
 			1024, 768,  // Default resolution
 			windowFlags
 		);
@@ -210,7 +211,7 @@ int main(int argc, char* argv[])
 		ApplicationHWnd = (HWND)TheSDL3Window;
 		fprintf(stderr, "INFO: SDL3 window created successfully\n");
 		if (gfxCaps.supportsSplashScreen && !getenv("UA_SELFTEST")) {
-			gx::SDL3SplashScreen::show("Command & Conquer Generals: Zero Hour");
+			gx::SDL3SplashScreen::showPng("RUBIZH", UA_SPLASH_PNG, sizeof(UA_SPLASH_PNG));
 		}
 		}
 

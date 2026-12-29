@@ -46,6 +46,8 @@ public:
 
 	Int m_startingBoxesData;
 	Bool m_deleteWhenEmpty;
+	Int m_uaRefillSeconds;		///< UA: so often new crates come by parachute (UASupplyDrop.h), 0 = never
+	Int m_uaRefillPart;			///< UA: up to this part of StartingBoxes, percent
 };
 
 //-------------------------------------------------------------------------------------------------
@@ -65,6 +67,11 @@ public:
 	virtual Bool action( Object* docker, Object *drone = nullptr ) override;	///<For me, this means identifying who is docking and either taking Boxes away or giving them
 
 	Int getBoxesStored() const { return m_boxesStored; }
+	Int uaStartingBoxes() const { return getSupplyWarehouseDockUpdateModuleData()->m_startingBoxesData; }	///< UA: for the bar over the dock
+
+	Int uaRefillSeconds() const { return getSupplyWarehouseDockUpdateModuleData()->m_uaRefillSeconds; }
+	Int uaRefillPart() const { return getSupplyWarehouseDockUpdateModuleData()->m_uaRefillPart; }
+	void uaAddBoxes( Int boxes );
 
 	void setCashValue( Int cashValue );
 

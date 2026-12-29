@@ -38,6 +38,7 @@
 //#define VERTEX_BUFFER_LOG
 
 #include "dx8vertexbuffer.h"
+#include "dx8renderer.h"
 #include "dx8wrapper.h"
 #include "dx8fvf.h"
 #include "dx8caps.h"
@@ -755,6 +756,7 @@ DynamicVBAccessClass::~DynamicVBAccessClass()
 
 void DynamicVBAccessClass::_Deinit()
 {
+	UASkins::Release();
 	WWASSERT ((_DynamicDX8VertexBuffer == nullptr) || (_DynamicDX8VertexBuffer->Num_Refs() == 1));
 	REF_PTR_RELEASE(_DynamicDX8VertexBuffer);
 	_DynamicDX8VertexBufferInUse=false;

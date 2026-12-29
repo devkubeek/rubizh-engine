@@ -77,11 +77,14 @@ DX8PolygonRendererClass::DX8PolygonRendererClass(const DX8PolygonRendererClass& 
 	strip(src.strip),
 	pass(src.pass)
 {
+	for (int i=0;i<UALess::LEVELS;++i) UA_Levels[i]=src.UA_Levels[i];
+	UALess::Same(&src,this);
 	mmc->PolygonRendererList.Add_Tail(this);
 }
 
 DX8PolygonRendererClass::~DX8PolygonRendererClass()
 {
+	UALess::Forget(this);
 	if (texture_category) texture_category->Remove_Polygon_Renderer(this);
 }
 

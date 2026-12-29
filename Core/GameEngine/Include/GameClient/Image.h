@@ -135,6 +135,9 @@ public:
 	const Image *findImageByName( const AsciiString& name ) const; ///< find image based on name
 	const Image *findImageByName( const char* name ) const; ///< find image based on name
 
+	/// UA build: the pictures with letters change what they show; pointers to them stay good
+	void setEnglish( Bool english );
+
   /// adds the given image to the collection, transfers ownership to this object
   void addImage(Image *image);
 
@@ -149,6 +152,8 @@ public:
 
 protected:
   ImageMap m_imageMap;  ///< maps named keys to images
+  ImageMap m_english;   ///< UA build: English twins under the key of the usual name, they belong to m_imageMap
+  Bool m_showsEnglish = FALSE;  ///< UA build: twins and usual ones have changed places
 };
 
 // INLINING ///////////////////////////////////////////////////////////////////////////////////////

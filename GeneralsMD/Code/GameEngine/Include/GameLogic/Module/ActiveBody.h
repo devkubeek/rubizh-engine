@@ -78,6 +78,8 @@ public:
 
 	virtual void attemptDamage( DamageInfo *damageInfo ) override;		///< try to damage this object
 	virtual Real estimateDamage( DamageInfoInput& damageInfo ) const override;
+	virtual Real uaArmourOnly( DamageType type, Real amount ) const override;
+	virtual void uaSetHealthShare( Real share ) override;
 	virtual void attemptHealing( DamageInfo *damageInfo ) override;		///< try to heal this object
 	virtual Real getHealth() const override;													///< get current health
 	virtual BodyDamageType getDamageState() const override;
@@ -147,6 +149,7 @@ private:
 
 	Real									m_currentHealth;				///< health of the object
 	Real									m_prevHealth;						///< previous health value before current health change op
+  Real									m_uaHealthShare;				///< UA build: what the level of the army has multiplied the health with
   Real									m_maxHealth;						///< max health this object can have
   Real									m_initialHealth;				///< starting health for this object
 	Real									m_currentSubdualDamage;	///< Starts at zero and goes up.  Inherited modules will do something when "subdued".

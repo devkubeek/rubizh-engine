@@ -38,6 +38,7 @@
 #include "Common/INI.h"
 #include "Common/GlobalData.h"
 #include "GameClient/Image.h"
+#include "GameClient/UALang.h"
 #include "Common/NameKeyGenerator.h"
 
 // PRIVATE DATA ///////////////////////////////////////////////////////////////////////////////////
@@ -213,6 +214,13 @@ ImageCollection::~ImageCollection()
 void ImageCollection::addImage( Image *image )
 {
   m_imageMap[TheNameKeyGenerator->nameToLowercaseKey(image->getName())]=image;
+	// UA build: a picture with letters on it has an English twin, "UA_AnnT0_En" for "UA_AnnT0"
+	AsciiString name = image->getName();
+	if (name.endsWith("_En"))
+	{
+		name.truncateBy(3);
+		m_english[TheNameKeyGenerator->nameToLowercaseKey(name)] = image;
+	}
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -228,6 +236,29 @@ const Image *ImageCollection::findImage( NameKeyType namekey ) const
 const Image *ImageCollection::findImageByName( const AsciiString& name ) const
 {
 	return findImage(TheNameKeyGenerator->nameToLowercaseKey(name));
+}
+
+//-------------------------------------------------------------------------------------------------
+/** UA build: a picture and its English twin exchange all but their names */
+//-------------------------------------------------------------------------------------------------
+void ImageCollection::setEnglish( Bool english )
+{
+	if (m_showsEnglish == english)
+		return;
+	m_showsEnglish = english;
+	for (ImageMap::iterator i = m_english.begin(); i != m_english.end(); ++i)
+	{
+		const ImageMap::iterator usual = m_imageMap.find(i->first);
+		if (usual == m_imageMap.end())
+			continue;
+		Image &a = *usual->second, &b = *i->second;
+		std::swap(a.m_filename, b.m_filename);
+		std::swap(a.m_textureSize, b.m_textureSize);
+		std::swap(a.m_UVCoords, b.m_UVCoords);
+		std::swap(a.m_imageSize, b.m_imageSize);
+		std::swap(a.m_rawTextureData, b.m_rawTextureData);
+		std::swap(a.m_status, b.m_status);
+	}
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -280,5 +311,6 @@ void ImageCollection::load( Int textureSize )
 
 	ini.loadDirectory("Data\\INI\\MappedImages\\HandCreated", INI_LOAD_OVERWRITE, nullptr );
 
+	setEnglish(UALang_english());
 
 }

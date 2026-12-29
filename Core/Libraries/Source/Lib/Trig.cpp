@@ -83,11 +83,8 @@ Real ASin(Real x)
 
 Real Sqrt(Real x)
 {
-#if USE_DETERMINISTIC_MATH
-	return gm_sqrtf(x);
-#else
-	return (Real)sqrt((double)x);
-#endif
+	// UA build: rounded exactly by every processor, the same bits as gm_sqrtf (see WWMath::Sqrt)
+	return sqrtf(x);
 }
 
 double Sqrt(double x)

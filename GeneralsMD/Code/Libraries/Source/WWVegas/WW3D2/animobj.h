@@ -114,6 +114,19 @@ public:
 	///when marked dirty.  DON'T USE THIS UNLESS YOU HAVE A GOOD REASON! -MW
 	void							Friend_Set_Hierarchy_Valid(bool onoff) const  	{ IsTreeValid = onoff; }
 
+	/// UA build: the next animation begins from the pose in the picture and flows into the new one, see HTreeClass::UA_Flow
+	void								UA_Flow(unsigned int milliseconds,bool steps,bool turned = false)
+	{
+		if (HTree)
+		{
+			HTree->UA_Remember_Pose();
+			HTree->UA_Flow(milliseconds,steps,turned);
+		}
+	}
+	/// UA build: arms and head do something else than the legs; feet on the ground: see HTreeClass
+	void								UA_Layer(HAnimClass * motion,float frame,float share) { if (HTree) HTree->UA_Layer(motion,frame,share); }
+	void								UA_Ground(const Matrix3D * upright,const Vector2 & slope) { if (HTree) HTree->UA_Ground(upright,slope); }
+
 protected:
 
 	// internally used to compute the current frame if the object is in ANIM_MODE_MANUAL
@@ -232,7 +245,7 @@ inline void Animatable3DObjClass::Anim_Update(const Matrix3D & root,HAnimClass *
 			HTree->Anim_Update_Without_Interpolation(root,(HRawAnimClass*)motion,frame);
 		else
 #endif
-			HTree->Anim_Update(root,motion,frame);
+			HTree->Anim_Update(root,motion,frame,CurMotionMode == SINGLE_ANIM && ModeAnim.AnimMode != ANIM_MODE_MANUAL);
 	}
 	Set_Hierarchy_Valid(true);
 }

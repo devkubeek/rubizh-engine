@@ -59,7 +59,9 @@
 #include "Common/MultiplayerSettings.h"
 #include "GameClient/GameText.h"
 #include "GameClient/UAStyle.h"
+#include "GameClient/UALang.h"
 #include "GameClient/UALobby.h"
+#include "GameNetwork/UAFind.h"
 #include "GameNetwork/GUIUtil.h"
 #include "GeneralsX/AI/AIStrategyRegistry.h"
 
@@ -318,6 +320,15 @@ void StartPressed()
 			text.format(TheGameText->fetch("LAN:NeedMoreTeams"));
 			TheLAN->OnChat(L"SYSTEM", TheLAN->GetLocalIP(), text, LANAPI::LANCHAT_SYSTEM);
 		}
+		return;
+	}
+
+	// UA build: people against nobody, all of them on one side of the front and no bots
+	if (UALobby_map().isNotEmpty() && myGame->getMap().compareNoCase(UALobby_map()) == 0 && numHumans > 1 && numHumans == numUsers && numRandom == 0 && teams.size() == 1)
+	{
+		if (TheLAN->AmIHost())
+			TheLAN->OnChat(L"SYSTEM", TheLAN->GetLocalIP(), UnicodeString(UA_T(L"\u0423\u0441\u0456 \u0441\u0438\u0434\u044f\u0442\u044c \u043d\u0430 \u043e\u0434\u043d\u043e\u043c\u0443 \u0431\u043e\u0446\u0456. \u0425\u0442\u043e\u0441\u044c \u043c\u0430\u0454 \u0441\u0456\u0441\u0442\u0438 \u043d\u0430\u0432\u043f\u0440\u043e\u0442\u0438, \u0430\u0431\u043e \u0434\u043e\u0434\u0430\u0439\u0442\u0435 \u0431\u043e\u0442\u0456\u0432.",
+				L"Everybody sits on one side. Somebody has to sit opposite, or add bots.")), LANAPI::LANCHAT_SYSTEM);
 		return;
 	}
 
@@ -1155,6 +1166,7 @@ void LanGameOptionsMenuUpdate( WindowLayout * layout, void *userData)
 	else if (!LANisShuttingDown && !s_isIniting && TheLAN && TheLAN->GetMyGame() && buttonStart)
 	{
 		// UA build: the screen of the Rubizh map, three seats on each side; the host gives the seats and tells the others
+		UAFind_room(TheLAN->GetMyGame());		// a match of the search seats everybody and starts by itself
 		const UALobbyParts parts = { "LanGameOptionsMenu.wnd", buttonStart, comboBoxPlayer, nullptr, comboBoxPlayerTemplate, comboBoxStartingCash, checkboxLimitSuperweapons, TRUE };
 		if (UALobby_update(TheLAN->GetMyGame(), parts))
 		{

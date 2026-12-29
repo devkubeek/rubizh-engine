@@ -166,8 +166,8 @@ const ScienceInfo* ScienceStore::findScienceInfo(ScienceType st) const
 			{ "PrerequisiteSciences", INI::parseScienceVector, nullptr, offsetof( ScienceInfo, m_prereqSciences ) },
 			{ "SciencePurchasePointCost", INI::parseInt, nullptr, offsetof( ScienceInfo, m_sciencePurchasePointCost ) },
 			{ "IsGrantable", INI::parseBool, nullptr, offsetof( ScienceInfo, m_grantable ) },
-			{ "DisplayName", INI::parseAndTranslateLabel, nullptr, offsetof( ScienceInfo, m_name) },
-			{ "Description", INI::parseAndTranslateLabel, nullptr, offsetof( ScienceInfo, m_description) },
+			{ "DisplayName", UALabelText::parse, nullptr, offsetof( ScienceInfo, m_name) },
+			{ "Description", UALabelText::parse, nullptr, offsetof( ScienceInfo, m_description) },
 			{ nullptr, nullptr, nullptr, 0 }
 		};
 

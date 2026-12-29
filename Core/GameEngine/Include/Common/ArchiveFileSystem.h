@@ -163,6 +163,7 @@ public:
 	Bool					isModArchive(ArchiveFile *archive, const Char *filename) const;
 
 	ArchivedDirectoryInfo* friend_getArchivedDirectoryInfo(const Char* directory);
+	UnsignedInt				uaArchiveSize(const Char *name) const;	///< UA build: bytes of the loaded archive with this name (without folders), 0 = not loaded
 	ArchiveFile*			friend_getArchiveFile(const AsciiString& filename) const { return getArchiveFile(filename); }
 
 protected:

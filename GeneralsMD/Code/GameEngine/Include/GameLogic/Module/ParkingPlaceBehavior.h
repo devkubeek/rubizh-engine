@@ -136,6 +136,7 @@ public:
 	virtual Int  getSpaceIndex( ObjectID id ) const override;
 	virtual Bool reserveSpace(ObjectID id, Real parkingOffset, PPInfo* info) override;
 	virtual void releaseSpace(ObjectID id) override;
+	virtual void uaPassSpace(ObjectID from, ObjectID to) override;
 	virtual Bool reserveRunway(ObjectID id, Bool forLanding) override;
 	virtual void releaseRunway(ObjectID id) override;
 	virtual void calcPPInfo( ObjectID id, PPInfo *info ) override;

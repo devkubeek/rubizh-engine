@@ -33,6 +33,10 @@
 #include "Common/GlobalData.h"
 #include "Common/GameEngine.h"
 #include "GameClient/ClientInstance.h"
+#include "GameLogic/UASandbox.h"
+#include "GameClient/UAMissions.h"
+#include "GameClient/UAReplayBar.h"
+#include "GameNetwork/UAReturn.h"
 #include "GameClient/MapUtil.h"
 #include "GameClient/MessageBox.h"
 #include "GameClient/GameWindow.h"
@@ -415,9 +419,30 @@ void RecorderClass::reset() {
 void RecorderClass::update() {
 	if (m_mode == RECORDERMODETYPE_RECORD || m_mode == RECORDERMODETYPE_NONE) {
 		updateRecord();
-	} else if (isPlaybackMode()) {
+	} else if (isPlaybackMode() || m_mode == RECORDERMODETYPE_RETURNED) {
 		updatePlayback();
 	}
+}
+
+/// UA build: a match over the network goes on from its record, which a friend's copy sends (UAReturn.h)
+void RecorderClass::uaFollow()
+{
+	if (m_file != nullptr)
+		m_file->close();
+	m_file = UAReturn_openRecord("UAReturn.stream");
+	m_nextFrame = -1;
+	m_playbackSimulationRate = LOGICFRAMES_PER_SECOND;
+	m_mode = RECORDERMODETYPE_RETURNED;
+}
+
+/// UA build: what was a replay until now is played by a person again
+void RecorderClass::uaTakesPart( Int slot )
+{
+	// the record is that of the host, this computer has a seat of its own
+	m_gameInfo.setLocalSlotNum(slot);
+	if (const GameSlot *seat = m_gameInfo.getConstSlot(slot))
+		m_gameInfo.setLocalIP(seat->getIP());
+	m_mode = RECORDERMODETYPE_RETURNED;
 }
 
 /**
@@ -437,6 +462,11 @@ void RecorderClass::updatePlayback() {
 		return;
 	}
 
+	if (m_nextFrame == -1 && m_file != nullptr && UAReturn_follows() && UAReturn_hasMore())
+	{
+		m_nextFrame = TheGameLogic->getFrame();
+		readNextFrame();
+	}
 	if (m_nextFrame == -1) {
 		// This is reached if there are no more commands to be executed.
 		return;
@@ -463,7 +493,26 @@ void RecorderClass::updatePlayback() {
  * Stop the currently running playback. This is probably due either to the user exiting out of the playback or
  * reaching the end of the playback file.
  */
+/// UA build: the same replay from its start. The battle that runs is thrown away without the orders that end a game: they would come after
+/// the new one has begun and end it
+Bool RecorderClass::uaPlayAgain()
+{
+	const AsciiString file = m_currentReplayFilename;
+	m_nextFrame = -1;
+	m_mode = RECORDERMODETYPE_NONE;
+	if (m_file != nullptr)
+	{
+		m_file->close();
+		m_file = nullptr;
+	}
+	if (TheGameLogic->isInGame())
+		TheGameLogic->clearGameData(FALSE);
+	TheGameEngine->setQuitting(FALSE);
+	return playbackFile(file);
+}
+
 void RecorderClass::stopPlayback() {
+	UAReplay_ended();
 	// GeneralsX @bugfix fbraz3 22/09/2026 Reset playback frame state and mode on termination (#315, #325)
 	m_nextFrame = -1;
 	m_mode = RECORDERMODETYPE_NONE;
@@ -507,7 +556,8 @@ void RecorderClass::updateRecord()
 			if (msg->getArgumentCount() >= 4)
 				maxFPS = msg->getArgument(3)->integer;
 
-			startRecording(diff, originalGameMode, rankPoints, maxFPS);
+			if (!UASandbox_on() && !UAMission_isLesson())		// UA build: its troops come without orders, a replay would miss them
+				startRecording(diff, originalGameMode, rankPoints, maxFPS);
 		} else if (msg->getType() == GameMessage::MSG_CLEAR_GAME_DATA) {
 			if (m_file != nullptr) {
 				lastFrame = -1;
@@ -533,6 +583,8 @@ void RecorderClass::updateRecord()
 		DEBUG_ASSERTCRASH(m_file != nullptr, ("RecorderClass::updateRecord() - unexpected call to fflush(m_file)"));
 		m_file->flush();
 	}
+	if (m_file != nullptr && TheNetwork)
+		UAReturn_recorded(m_file, needFlush);
 }
 
 /**
@@ -890,7 +942,9 @@ Bool RecorderClass::readReplayHeader(ReplayHeader& header, const AsciiString& fi
 
 	// TheSuperHackers @performance More buffered data reduces disk overhead and will improve fast forward playback
 	const UnsignedInt buffersize = forPlayback ? replayBufferBytes : File::BUFFERSIZE;
-	m_file = TheFileSystem->openFile(header.filename.str(), File::READ | File::BINARY, buffersize);
+	m_file = UAReturn_openRecord(filename.str());
+	if (m_file == nullptr)
+		m_file = TheFileSystem->openFile(header.filename.str(), File::READ | File::BINARY, buffersize);
 
 	if (m_file == nullptr)
 	{
@@ -1221,6 +1275,7 @@ void RecorderClass::loadQueuedReplay()
  */
 Bool RecorderClass::playbackFile(AsciiString filename)
 {
+	UAReplay_begins();
 	if (!m_doingAnalysis)
 	{
 		if (TheGameLogic->isInGame())
@@ -1436,6 +1491,11 @@ void RecorderClass::readNextFrame()
 		return;
 	}
 	const UnsignedInt curFrame = m_nextFrame;
+	if (UAReturn_follows() && !UAReturn_hasMore())		// UA build: the rest is still on its way
+	{
+		m_nextFrame = -1;
+		return;
+	}
 
 	Int bytesRead = m_file->read(&m_nextFrame, sizeof(m_nextFrame));
 	if (bytesRead == sizeof(m_nextFrame))
@@ -1722,9 +1782,15 @@ RecorderClass::CullBadCommandsResult RecorderClass::cullBadCommands() {
 		next = msg->next();
 		if (msg->getType() > GameMessage::MSG_BEGIN_NETWORK_MESSAGES && msg->getType() < GameMessage::MSG_END_NETWORK_MESSAGES)
 		{
-			DEBUG_ASSERTCRASH(msg->getType() != GameMessage::MSG_LOGIC_CRC,
+			DEBUG_ASSERTCRASH(msg->getType() != GameMessage::MSG_LOGIC_CRC || m_mode == RECORDERMODETYPE_RETURNED,
 				("Use MSG_LOGIC_CRC_PLAYBACK instead of MSG_LOGIC_CRC during replay playback"));
 
+			if (UAReturn_isAlone() && m_mode == RECORDERMODETYPE_RETURNED)		// UA build: there is no host any more
+			{
+				msg = next;
+				continue;
+			}
+			UAReturn_order(msg);
 			deleteInstance(msg);
 		}
 		else if (msg->getType() == GameMessage::MSG_CLEAR_GAME_DATA)
@@ -1770,7 +1836,9 @@ AsciiString RecorderClass::getReplayPathForRead(const AsciiString& filenameOrPat
 	}
 
 	// GeneralsX @bugfix BenderAI 20/02/2026 Distinguish between CWD-relative paths (with directories) and bare filenames
-	if (strchr(filenameOrPath.str(), '/') != nullptr || strchr(filenameOrPath.str(), '\\') != nullptr)
+	// UA build: the replays of the last battles have a folder of their own among the replays
+	const Bool ofHistory = strncmp(filenameOrPath.str(), "UA_History/", 11) == 0;
+	if (!ofHistory && (strchr(filenameOrPath.str(), '/') != nullptr || strchr(filenameOrPath.str(), '\\') != nullptr))
 	{
 		return filenameOrPath;
 	}
@@ -1915,6 +1983,8 @@ void RecorderClass::initControls()
 Bool RecorderClass::isMultiplayer()
 {
 
+	if (m_mode == RECORDERMODETYPE_RETURNED)
+		return true;
 	if (isPlaybackMode())
 	{
 		GameSlot *slot;

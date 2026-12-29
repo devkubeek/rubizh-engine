@@ -107,6 +107,9 @@ protected:
 				m_currDropColor;  ///< current color used for shadow in text
 	ICoord2D m_size;				///< (width,height) size of rendered text
 	IRegion2D m_clipRegion; ///< the clipping region for text
+	UnicodeString m_shown;		///< UA build: the text as it stands on the screen (UAMoney_shown)
+	UnsignedInt m_shownVersion;	///< UA build: 0 = no money in it
+	UnsignedInt m_drawnAge;			///< UA build: when the picture of the words was made, see DX8Wrapper::UA_Drawn_Age
 	UnsignedInt m_lastResourceFrame;  ///< last frame resources were used on
 
 };

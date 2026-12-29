@@ -33,6 +33,7 @@
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
 #include "GameClient/DisconnectMenu.h"
+#include "GameClient/UALang.h"
 #include "GameClient/GameWindow.h"
 #include "GameClient/Gadget.h"
 #include "GameClient/GadgetTextEntry.h"
@@ -41,11 +42,14 @@
 #include "GameClient/GameText.h"
 #include "GameClient/GUICallbacks.h"
 #include "GameClient/InGameUI.h"
+#include "GameClient/UAChat.h"
 #include "GameClient/UAHud.h"
 #include "GameClient/LanguageFilter.h"
 #include "GameLogic/GameLogic.h"
+#include "GameLogic/UACoalition.h"
 #include "GameNetwork/GameInfo.h"
 #include "GameNetwork/NetworkInterface.h"
+#include "GameNetwork/UAReturn.h"
 
 static GameWindow *chatWindow = nullptr;
 static GameWindow *chatTextEntry = nullptr;
@@ -86,7 +90,7 @@ void ShowInGameChat( Bool immediate )
 		static NameKeyType chatTypeStaticTextID = TheNameKeyGenerator->nameToKey( "InGameChat.wnd:StaticTextChatType" );
 		chatTypeStaticText = TheWindowManager->winGetWindowFromId( nullptr, chatTypeStaticTextID );
 	}
-	UAHud_placeChat( chatWindow, chatTextEntry, chatTypeStaticText,
+	UAChat_open( chatWindow, chatTextEntry, chatTypeStaticText,
 		TheWindowManager->winGetWindowFromId( chatWindow, TheNameKeyGenerator->nameToKey( "InGameChat.wnd:ButtonClear" ) ) );
 	TheWindowManager->winSetFocus( chatTextEntry );
 	SetInGameChatType( INGAME_CHAT_EVERYONE );
@@ -142,18 +146,13 @@ void SetInGameChatType( InGameChatType chatType )
 			GadgetStaticTextSetText( chatTypeStaticText, TheGameText->fetch("Chat:Players") );
 			break;
 		}
-		// UA build: short and in two colours, like in Dota
-		if (UAHud_on() && ThePlayerList->getLocalPlayer()->isPlayerActive())
-		{
-			const Bool allies = inGameChatType == INGAME_CHAT_ALLIES;
-			GadgetStaticTextSetText( chatTypeStaticText, UnicodeString(allies ? L"\u0421\u043e\u044e\u0437\u043d\u0438\u043a\u0430\u043c:" : L"\u0423\u0441\u0456\u043c:") );
-			chatTypeStaticText->winSetEnabledTextColors( allies ? GameMakeColor(140, 214, 104, 255) : GameMakeColor(255, 206, 110, 255), GameMakeColor(0, 0, 0, 255) );
-		}
 	}
 }
 
 // ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------
+InGameChatType GetInGameChatType() { return inGameChatType; }
+
 Bool IsInGameChatActive() {
 	if (chatWindow != nullptr) {
 		if (chatWindow->winIsHidden() == FALSE) {
@@ -255,14 +254,12 @@ void ToggleInGameChat( Bool immediate )
 						}
 					}
 					TheLanguageFilter->filterLine(msg);
-					if (TheNetwork)
-						TheNetwork->sendChat(msg, playerMask);
+					if (UAReturn_sendLine(msg, playerMask))
+						;		// UA build: through the copy of a friend
 					else if (localPlayer)
 					{
 						// a game with bots only: nobody to read it, but the line works the same
-						RGBColor rgb;
-						rgb.setFromInt(localPlayer->getPlayerColor());
-						TheInGameUI->messageColor(&rgb, inGameChatType == INGAME_CHAT_ALLIES ? L"[\u0421\u043e\u044e\u0437\u043d\u0438\u043a\u0430\u043c] %ls" : L"[\u0423\u0441\u0456\u043c] %ls", msg.str());
+						UAChat_say(localPlayer, UACoalition_name(localPlayer), inGameChatType == INGAME_CHAT_ALLIES, msg);
 					}
 				}
 				GadgetTextEntrySetText( chatTextEntry, UnicodeString::TheEmptyString );

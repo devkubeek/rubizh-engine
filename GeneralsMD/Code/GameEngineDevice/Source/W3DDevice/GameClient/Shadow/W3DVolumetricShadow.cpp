@@ -39,6 +39,9 @@
 
 // USER INCLUDES //////////////////////////////////////////////////////////////
 #include "WWLib/always.h"
+#include "Common/UASpike.h"
+#include <algorithm>
+#include <vector>
 #include "GameClient/View.h"
 #include "WW3D2/camera.h"
 #include "WW3D2/light.h"
@@ -359,6 +362,29 @@ protected:
 
 	// GeneralsX @feature Olcay Seygan / Ilyas Akin 08/10/2026 Support volumetric shadows for skinned meshes
 	Bool isSkin () const { return m_isSkin; }
+	/// UA build: the merged vertices and the neighbors of all polygons in a row, three for each
+	const std::vector<UnsignedShort>& uaCorners ()
+	{
+		if (m_uaCorners.empty())
+		{
+			m_uaCorners.resize(m_numPolygons * 3);
+			for (Int i=0; i<m_numPolygons; i++)
+				GetPolygonIndex(i,(short *)&m_uaCorners[i * 3]);
+		}
+		return m_uaCorners;
+	}
+	const std::vector<Int>& uaBehind ()
+	{
+		if (m_uaBehind.empty())
+		{
+			m_uaBehind.resize(m_numPolygons * 3);
+			for (Int i=0; i<m_numPolygons; i++)
+				for (Int j=0; j<3; j++)
+					m_uaBehind[i * 3 + j] = GetPolyNeighbor(i)->neighbor[j].neighborIndex;
+		}
+		return m_uaBehind;
+	}
+	const Vector3 *getPosedVerts () const { return m_posedVerts; }
 	Int getNumSourceVerts () const { return m_numSourceVerts; }
 	void setPosedData (const Vector3 *verts, const Vector3 *normals)
 	{
@@ -383,6 +409,8 @@ protected:
 	Int m_numSourceVerts;	///<vertex count before duplicates were merged - the range m_parentVerts indexes into.
 	const Vector3 *m_posedVerts;	///<this frame's deformed vertices, nullptr unless a skin is being updated.
 	const Vector3 *m_posedNormals;	///<face normals matching m_posedVerts, nullptr unless a skin is being updated.
+	std::vector<UnsignedShort> m_uaCorners;
+	std::vector<Int> m_uaBehind;
 
 };
 
@@ -639,6 +667,37 @@ class W3DShadowGeometry : public RefCountClass, public	HashableClass
 
 #define MAX_SHADOW_VOLUME_VERTS 16384
 
+/** UA build: the first vertex at the same place, for every vertex; returns how many places there are. Comparing each with
+each took most of the 100 ms that the first soldier of a kind cost, because our soldiers have thousands of vertices. */
+static Int uaWeldVertices(const Vector3 *verts, Int count, UnsignedShort *parent)
+{
+	static UnsignedShort first[MAX_SHADOW_VOLUME_VERTS * 4];	// a hash table of places, a power of two
+	const UnsignedInt mask = ARRAY_SIZE(first) - 1;
+	memset(first, 0xff, sizeof(first));
+	Int places = 0;
+	for (Int i = 0; i < count; ++i)
+	{
+		const Vector3 &v = verts[i];
+		UnsignedInt bits[3];
+		memcpy(bits, &v, sizeof(bits));
+		for (UnsignedInt &b : bits)
+			if (b == 0x80000000u)
+				b = 0;		// minus zero is the same place
+		UnsignedInt at = bits[0] * 73856093u ^ bits[1] * 19349663u ^ bits[2] * 83492791u;
+		at = (at ^ (at >> 15)) * 2654435761u;
+		at = (at ^ (at >> 13)) & mask;
+		while (first[at] != 0xffff && !(verts[first[at]].X == v.X && verts[first[at]].Y == v.Y && verts[first[at]].Z == v.Z))
+			at = (at + 1) & mask;
+		if (first[at] == 0xffff)
+		{
+			first[at] = (UnsignedShort)i;
+			++places;
+		}
+		parent[i] = first[at];
+	}
+	return places;
+}
+
 Int W3DShadowGeometry::initFromHLOD(RenderObjClass *robj)
 {
 	HLodClass *hlod=(HLodClass *)robj;
@@ -646,7 +705,7 @@ Int W3DShadowGeometry::initFromHLOD(RenderObjClass *robj)
 	//vertices are removed.
 	UnsignedShort vertParent[MAX_SHADOW_VOLUME_VERTS];
 
-	Int i,j,k,newVertexCount;
+	Int i,newVertexCount;
 
 	Int top = hlod->Get_LOD_Count()-1;
 	W3DShadowGeometryMesh *geomMesh=&m_meshList[m_meshCount];
@@ -681,29 +740,8 @@ Int W3DShadowGeometry::initFromHLOD(RenderObjClass *robj)
 			if (geomMesh->m_numVerts > MAX_SHADOW_VOLUME_VERTS)
 				return FALSE;	//too many vertices to process
 
-			//reset index of all vertices
-			memset(vertParent,0xffffffff,sizeof(vertParent));
-			newVertexCount=geomMesh->m_numVerts;
 			//Find all duplicated vertices.
-			for (j=0; j<geomMesh->m_numVerts; j++)
-			{
-				if (vertParent[j] != 0xffff)
-					continue;	//this vertex has already been processed
-
-				const Vector3 *v_curr=&geomMesh->m_verts[j];
-
-				for (k=j+1; k<geomMesh->m_numVerts; k++)
-				{
-					Vector3 len(*v_curr - geomMesh->m_verts[k]);
-					if (len.Length2() == 0)
-					{
-						//found duplicate vertex
-						vertParent[k]=j;
-						newVertexCount--;	//decrease total vertices since duplicate found.
-					}
-				}
-				vertParent[j]=j;	//first instance of new vertex
-			}
+			newVertexCount=uaWeldVertices(geomMesh->m_verts, geomMesh->m_numVerts, vertParent);
 			geomMesh->m_parentVerts = NEW UnsignedShort[geomMesh->m_numVerts];
 			memcpy(geomMesh->m_parentVerts,vertParent,sizeof(UnsignedShort)*geomMesh->m_numVerts);
 			geomMesh->m_numVerts=newVertexCount;	//adjust actual vertex count to ignore duplicates
@@ -758,14 +796,14 @@ Int W3DShadowGeometry::initFromHLOD(RenderObjClass *robj)
 				memset(vertParent,0xffffffff,sizeof(vertParent));
 				newVertexCount=geomMesh->m_numVerts;
 				//Find all duplicated vertices.
-				for (j=0; j<geomMesh->m_numVerts; j++)
+				for (Int j=0; j<geomMesh->m_numVerts; j++)
 				{
 					if (vertParent[j] != 0xffff)
 						continue;	//this vertex has already been processed
 
 					const Vector3 *v_curr=&geomMesh->m_verts[j];
 
-					for (k=j+1; k<geomMesh->m_numVerts; k++)
+					for (Int k=j+1; k<geomMesh->m_numVerts; k++)
 					{
 						Vector3 len(*v_curr - geomMesh->m_verts[k]);
 						if (len.Length2() == 0)
@@ -838,29 +876,9 @@ Int W3DShadowGeometry::initFromHLOD(RenderObjClass *robj)
 			if (geomMesh->m_numVerts > MAX_SHADOW_VOLUME_VERTS)
 				return FALSE;	//too many vertices to process
 
-			//reset index of all vertices
-			memset(vertParent,0xffffffff,sizeof(vertParent));
-			newVertexCount=geomMesh->m_numVerts;
 			//Find all duplicated vertices. A skin's duplicates are duplicated in the bind pose and stay
 			//welded in every pose, since both copies are driven by the same bone weights.
-			for (j=0; j<geomMesh->m_numVerts; j++)
-			{
-				if (vertParent[j] != 0xffff)
-					continue;	//this vertex has already been processed
-
-				const Vector3 *v_curr=&geomMesh->m_verts[j];
-
-				for (k=j+1; k<geomMesh->m_numVerts; k++)
-				{
-					Vector3 len(*v_curr - geomMesh->m_verts[k]);
-					if (len.Length2() == 0)
-					{	//found duplicate vertex
-						vertParent[k]=j;
-						newVertexCount--;	//decrease total vertices since duplicate found.
-					}
-				}
-				vertParent[j]=j;	//first instance of new vertex
-			}
+			newVertexCount=uaWeldVertices(geomMesh->m_verts, geomMesh->m_numVerts, vertParent);
 			geomMesh->m_parentVerts = NEW UnsignedShort[geomMesh->m_numVerts];
 			memcpy(geomMesh->m_parentVerts,vertParent,sizeof(UnsignedShort)*geomMesh->m_numVerts);
 			geomMesh->m_numVerts=newVertexCount;	//adjust actual vertex count to ignore duplicates
@@ -888,7 +906,7 @@ Int W3DShadowGeometry::initFromMesh(RenderObjClass *robj)
 	//vertices are removed.
 	UnsignedShort vertParent[MAX_SHADOW_VOLUME_VERTS];
 
-	Int j,k,newVertexCount;
+	Int newVertexCount;
 	W3DShadowGeometryMesh *geomMesh=&m_meshList[m_meshCount];
 
 	assert (m_meshCount < MAX_SHADOW_CASTER_MESHES);
@@ -912,29 +930,8 @@ Int W3DShadowGeometry::initFromMesh(RenderObjClass *robj)
 	if (geomMesh->m_numVerts > MAX_SHADOW_VOLUME_VERTS)
 		return FALSE;	//too many vertices to process
 
-	//reset index of all vertices
-	memset(vertParent,0xffffffff,sizeof(vertParent));
-	newVertexCount=geomMesh->m_numVerts;
 	//Find all duplicated vertices.
-	for (j=0; j<geomMesh->m_numVerts; j++)
-	{
-		if (vertParent[j] != 0xffff)
-			continue;	//this vertex has already been processed
-
-		const Vector3 *v_curr=&geomMesh->m_verts[j];
-
-		for (k=j+1; k<geomMesh->m_numVerts; k++)
-		{
-			Vector3 len(*v_curr - geomMesh->m_verts[k]);
-			if (len.Length2() == 0)
-			{
-				//found duplicate vertex
-				vertParent[k]=j;
-				newVertexCount--;	//decrease total vertices since duplicate found.
-			}
-		}
-		vertParent[j]=j;	//first instance of new vertex
-	}
+	newVertexCount=uaWeldVertices(geomMesh->m_verts, geomMesh->m_numVerts, vertParent);
 
 	geomMesh->m_parentVerts = NEW UnsignedShort[geomMesh->m_numVerts];
 	memcpy(geomMesh->m_parentVerts,vertParent,sizeof(UnsignedShort)*geomMesh->m_numVerts);
@@ -1077,124 +1074,65 @@ void W3DShadowGeometryMesh::buildPolygonNeighbors()
 
 	}
 
-	// assign polygon data for each of our polygons
+	// UA build: only polygons with a common vertex can be neighbors, so keep the polygons of every vertex, in order
+	std::vector<Int> firstOfVertex(m_numSourceVerts + 1, 0), ofVertex(m_numPolyNeighbors * 3);
 	for( i = 0; i < m_numPolyNeighbors; i++ )
 	{
-		Short poly[ 3 ];  // vertex indices for this polygon
-		Short otherPoly[ 3 ];  // vertex indices for other polygon
-
-		// get the indices of the three triangle points for this polygon
+		Short poly[ 3 ];
 		GetPolygonIndex( i, poly );
-		const Vector3& vNorm=GetPolygonNormal(i);
-
-		// find the neighbors of this polygon
-		for( j = 0; j < m_numPolyNeighbors; j++ )
+		for( j = 0; j < 3; j++ )
+			++firstOfVertex[ poly[ j ] + 1 ];
+	}
+	for( i = 0; i < m_numSourceVerts; i++ )
+		firstOfVertex[ i + 1 ] += firstOfVertex[ i ];
+	{
+		std::vector<Int> next(firstOfVertex);
+		for( i = 0; i < m_numPolyNeighbors; i++ )
 		{
-			Int a, b;
-			Int index1, index2;
-			Int index1Pos[2]; //positions of shared edge vertices in triangle list. (0,1 or 2)
-			Int diff1,diff2;
+			Short poly[ 3 ];
+			GetPolygonIndex( i, poly );
+			for( j = 0; j < 3; j++ )
+				ofVertex[ next[ poly[ j ] ]++ ] = i;
+		}
+	}
 
-			// ignore our own polygon
-			if( i == j )
+	// UA build: neighbor[ k ] is the polygon behind the edge from vertex k to vertex k + 1, which runs along that edge the other
+	// way. Every edge of a polygon is given away once. Thin parts such as a barrel or a strap have edges with four polygons, and
+	// taking the same neighbor twice there left the volume open: a dark line went from the muzzle to the ground.
+	for( i = 0; i < m_numPolyNeighbors; i++ )
+	{
+		Short poly[ 3 ];
+		GetPolygonIndex( i, poly );
+		for( j = 0; j < MAX_POLYGON_NEIGHBORS; j++ )
+		{
+			NeighborEdge &edge = m_polyNeighbors[ i ].neighbor[ j ];
+			const Short start = poly[ j ];
+			const Short end = poly[ (j + 1) % 3 ];
+			if( edge.neighborIndex != NO_NEIGHBOR || start == end )
 				continue;
 
-			// get the vertex index information for this other polygon
-			GetPolygonIndex( j, otherPoly );
-
-			//
-			// if 2 of the 3 vertex indices are the same then these polygons
-			// are neighbors
-			//
-			//Also check if winding order of vertices on edge is opposite.
-			//If vertices are in same order as our polygon, then it's
-			//not a valid edge because the neighbor is flipped.
-
-			index1 = -1;
-			index2 = -1;
-			for( a = 0; a < 3; a++ )
-				for( b = 0; b < 3; b++ )
-					if( poly[ a ] == otherPoly[ b ] )
-					{
-
-						if( index1 == -1 )
-						{	index1 = poly[ a ];  // record matching index1
-							index1Pos[0]=a;
-							index1Pos[1]=b;
-						}
-						else if( index2 == -1 )
-						{
-							//Check direction of edge in each polygon.  If they are same direction skip it.
-							diff1 = a-index1Pos[0];
-							diff2 = b-index1Pos[1];
-							if ( ((diff1&0x80000000)^((abs(diff1)&2)<<30)) != ((diff2&0x80000000)^((abs(diff2)&2)<<30)))
-							{
-
-								const Vector3& vOtherNorm=GetPolygonNormal(j);
-
-								//Check if the 2 polygons face in exactly opposite directions - don't allow this type of neighbor.
-								if (fabs(Vector3::Dot_Product(vOtherNorm,vNorm) + 1.0f) <= 0.01f)
-									continue;
-
-								index2 = poly[ a ];  // record matching index2
-							}
-							else
-								continue;
-						}
-						else
-						{
-							//This is the same poly facing opposite direction.	//assert( 0 );  // should never match 3 vertices!
-							index1=index2=-1;
-							continue;
-						}
-					}
-			if( index1 != -1 && index2 != -1  )
+			Bool found = FALSE;
+			for( Int at = firstOfVertex[ start ]; at < firstOfVertex[ start + 1 ] && !found; at++ )
 			{
-				//
-				// the polygon j is a neighbor of our polygon i, put the j
-				// index into the first free neighbor slot for polygon i
-				//
-				for( a = 0; a < MAX_POLYGON_NEIGHBORS; a++ )
-					if( m_polyNeighbors[ i ].neighbor[ a ].neighborIndex == NO_NEIGHBOR )
-					{
-
-						// record the neighbor index
-						m_polyNeighbors[ i ].neighbor[ a ].neighborIndex = j;
-
-						// record the sharded edge vertex indices
-						m_polyNeighbors[ i ].neighbor[ a ].neighborEdgeIndex[ 0 ] = index1;
-						m_polyNeighbors[ i ].neighbor[ a ].neighborEdgeIndex[ 1 ] = index2;
-
-						break;  // exit for a
-
-					}
-
-				//
-				// error condition, if our counter a is at the max number
-				// of neighbors, which is 3 for a triangle mesh, we did something
-				// wrong here because that would mean we found a 4th match!
-				//
-				if (a == MAX_POLYGON_NEIGHBORS)
+				const Int other = ofVertex[ at ];
+				Short otherPoly[ 3 ];
+				if( other == i )
+					continue;
+				GetPolygonIndex( other, otherPoly );
+				for( Int k = 0; k < MAX_POLYGON_NEIGHBORS; k++ )
 				{
-//					Vector3 pv[3];
-//					char errorText[255];
-
-//					GetVertex (poly[0], &pv[0]);
-//					GetVertex (poly[1], &pv[1]);
-//					GetVertex (poly[2], &pv[2]);
-
-//					pv[0] = pv[0] + pv[1] + pv[2];
-//					pv[0] /= 3.0f;	//find center of polygon
-
-//					sprintf(errorText,"%s: Shadow Polygon with too many neighbors at %f,%f,%f",m_parentGeometry->Get_Name(),pv[0].X,pv[0].Y,pv[0].Z);
-//					DEBUG_LOG(("****%s Shadow Polygon with too many neighbors at %f,%f,%f",m_parentGeometry->Get_Name(),pv[0].X,pv[0].Y,pv[0].Z));
-//					DEBUG_ASSERTCRASH(a != MAX_POLYGON_NEIGHBORS,(errorText));
+					NeighborEdge &otherEdge = m_polyNeighbors[ other ].neighbor[ k ];
+					if( otherEdge.neighborIndex != NO_NEIGHBOR || otherPoly[ k ] != end || otherPoly[ (k + 1) % 3 ] != start )
+						continue;
+					edge.neighborIndex = other;
+					otherEdge.neighborIndex = i;
+					edge.neighborEdgeIndex[ 0 ] = otherEdge.neighborEdgeIndex[ 1 ] = start;
+					edge.neighborEdgeIndex[ 1 ] = otherEdge.neighborEdgeIndex[ 0 ] = end;
+					found = TRUE;
+					break;
 				}
-
 			}
-
 		}
-
 	}
 
 }
@@ -1434,6 +1372,13 @@ void W3DVolumetricShadow::RenderVolume(Int meshIndex, Int lightIndex)
 		// GeneralsX @feature Olcay Seygan / Ilyas Akin 08/10/2026 Skinned volumes are in world space, render with identity
 		static const Matrix3D identityXform(1);
 		const Matrix3D *meshXform = m_geometry->getMesh(meshIndex)->isSkin() ? &identityXform : &mesh->Get_Transform();
+		// UA build: a volume of the picture before goes along with its man
+		Matrix3D carried(1);
+		if (meshXform == &identityXform)
+		{
+			carried.Set_Translation(mesh->Get_Transform().Get_Translation() - m_skinLastPos[lightIndex][meshIndex]);
+			meshXform = &carried;
+		}
 
 #ifdef SV_DEBUG_BOUNDS
 			RenderMeshVolumeBounds(meshIndex,lightIndex, meshXform);
@@ -1504,6 +1449,45 @@ void W3DVolumetricShadow::RenderMeshVolume(Int meshIndex, Int lightIndex, const 
 
 }
 
+/** UA build: room for the biggest single shadow volume. The buffers were made for the models of 2003 (4096 corners); the volume of a detailed one
+is larger and was written past their end, which broke the memory of the game while a match was loading. false: it can not be drawn. */
+static Bool uaRoomForVolume(LPDIRECT3DDEVICE8 dev, Int numVerts, Int numIndex, const char *model)
+{
+	if (numVerts > SHADOW_VERTEX_SIZE || numIndex > SHADOW_INDEX_SIZE)
+		fprintf(stderr, "[SHADOW] more room for the volume of %s: %d corners, %d indices\n", model, numVerts, numIndex);
+	if (shadowVertexBufferD3D == nullptr || shadowIndexBufferD3D == nullptr || numVerts > 65536)
+		return FALSE;
+	if (numVerts > SHADOW_VERTEX_SIZE)
+	{
+		Int size = SHADOW_VERTEX_SIZE;
+		while (size < numVerts)
+			size *= 2;
+		LPDIRECT3DVERTEXBUFFER8 larger = nullptr;
+		if (FAILED(dev->CreateVertexBuffer(size*sizeof(SHADOW_DYNAMIC_VOLUME_VERTEX), D3DUSAGE_WRITEONLY|D3DUSAGE_DYNAMIC, 0, D3DPOOL_DEFAULT, &larger)))
+			return FALSE;
+		if (lastActiveVertexBuffer == shadowVertexBufferD3D)
+			lastActiveVertexBuffer = nullptr;
+		shadowVertexBufferD3D->Release();
+		shadowVertexBufferD3D = larger;
+		SHADOW_VERTEX_SIZE = size;
+		nShadowVertsInBuf = size;		// full: the next one begins it anew
+	}
+	if (numIndex > SHADOW_INDEX_SIZE)
+	{
+		Int size = SHADOW_INDEX_SIZE;
+		while (size < numIndex)
+			size *= 2;
+		LPDIRECT3DINDEXBUFFER8 larger = nullptr;
+		if (FAILED(dev->CreateIndexBuffer(size*sizeof(WORD), D3DUSAGE_WRITEONLY|D3DUSAGE_DYNAMIC, D3DFMT_INDEX16, D3DPOOL_DEFAULT, &larger)))
+			return FALSE;
+		shadowIndexBufferD3D->Release();
+		shadowIndexBufferD3D = larger;
+		SHADOW_INDEX_SIZE = size;
+		nShadowIndicesInBuf = size;
+	}
+	return TRUE;
+}
+
 void W3DVolumetricShadow::RenderDynamicMeshVolume(Int meshIndex, Int lightIndex, const Matrix3D *meshXform)
 {
 	Geometry *geometry;
@@ -1535,6 +1519,8 @@ void W3DVolumetricShadow::RenderDynamicMeshVolume(Int meshIndex, Int lightIndex,
 	if( numVerts == 0 || numPolys == 0 )
 		return;
 
+	if (!uaRoomForVolume(m_pDev, numVerts, numIndex, m_robj ? m_robj->Get_Name() : ""))
+		return;
 
 	if (nShadowVertsInBuf > (SHADOW_VERTEX_SIZE-numVerts))	//check if room for model verts
 	{
@@ -1769,8 +1755,11 @@ void W3DVolumetricShadow::RenderMeshVolumeBounds(Int meshIndex, Int lightIndex, 
 // Shadow =====================================================================
 // Shadow default constructor
 // ============================================================================
+static UnsignedInt s_uaNumber = 0;
+
 W3DVolumetricShadow::W3DVolumetricShadow()
 {
+	++s_uaNumber;
 	Int i,j;
 
 	m_next = nullptr;
@@ -1802,6 +1791,7 @@ W3DVolumetricShadow::W3DVolumetricShadow()
 			m_lightPosHistory[ i ][j] = Vector3(0,0,0);
 			m_skinRebuiltOnFrame[ i ][j] = 0;
 			m_skinLastPos[ i ][j].Set(0,0,0);
+			m_uaNumber = s_uaNumber;
 		}
 	}
 
@@ -2092,20 +2082,16 @@ void W3DVolumetricShadow::updateVolumes(Real zoffset)
 //not live in W3DShadowGeometryMesh - that object is cached by model name and shared by every unit
 //using the model, so per-instance pose data must never be stored in it.
 static Vector3 *skinPosedVerts = nullptr;
-static Vector3 *skinPosedNormals = nullptr;
 static Int skinPosedVertsSize = 0;
-static Int skinPosedNormalsSize = 0;
 static UnsignedInt s_skinBudgetFrame = 0;
 static Int s_skinRebuildsThisFrame = 0;
+static Int s_skinsThisFrame = 0, s_skinsLastFrame = 0;		///< UA build: skins with a volume, for the crowd
 
 void W3DVolumetricShadow::releaseSkinScratch(void)
 {
 	delete [] skinPosedVerts;
-	delete [] skinPosedNormals;
 	skinPosedVerts = nullptr;
-	skinPosedNormals = nullptr;
 	skinPosedVertsSize = 0;
-	skinPosedNormalsSize = 0;
 	s_skinBudgetFrame = 0;
 	s_skinRebuildsThisFrame = 0;
 }
@@ -2136,34 +2122,11 @@ Bool W3DVolumetricShadow::poseSkinMesh(W3DShadowGeometryMesh *geomMesh, MeshClas
 		skinPosedVertsSize = numVerts;
 	}
 
-	if (numPolys > skinPosedNormalsSize)
-	{	delete [] skinPosedNormals;
-		skinPosedNormals = NEW Vector3[numPolys];
-		skinPosedNormalsSize = numPolys;
-	}
-
 	//world-space positions for the current animation frame
 	mesh->Get_Deformed_Vertices(skinPosedVerts);
 
-	//the accessors must already see the posed vertices while the face normals are computed
+	//UA build: no face normals, buildSilhouette finds the lit side of a posed polygon by itself
 	geomMesh->setPosedData(skinPosedVerts, nullptr);
-
-	for (Int i=0; i<numPolys; i++)
-	{
-		short indexList[3];
-		geomMesh->GetPolygonIndex(i,indexList);
-
-		const Vector3& v0=geomMesh->GetVertex(indexList[0]);
-		const Vector3& v1=geomMesh->GetVertex(indexList[1]);
-		const Vector3& v2=geomMesh->GetVertex(indexList[2]);
-
-		//same winding convention as buildPolygonNormal()
-		Vector3 edge1=v1-v0;
-		Vector3 edge2=v1-v2;
-		Vector3::Normalized_Cross_Product(edge2,edge1,&skinPosedNormals[i]);
-	}
-
-	geomMesh->setPosedData(skinPosedVerts, skinPosedNormals);
 
 	return TRUE;
 }
@@ -2328,9 +2291,32 @@ void W3DVolumetricShadow::updateMeshVolume(Int meshIndex, Int lightIndex, MeshCl
 		{
 			s_skinBudgetFrame = frame;
 			s_skinRebuildsThisFrame = 0;
+			s_skinsLastFrame = s_skinsThisFrame;
+			s_skinsThisFrame = 0;
 		}
+		s_skinsThisFrame++;
 		const Bool isStale = frame - m_skinRebuiltOnFrame[ lightIndex ][meshIndex] >= SKIN_SHADOW_MAX_AGE_FRAMES;
 		if (!isStale && s_skinRebuildsThisFrame >= SKIN_SHADOW_REBUILDS_PER_FRAME)
+			isMeshRotating = false;
+	}
+
+	// UA build: in a crowd one half of the men gets a new volume in this picture and the other half in the next one, so nobody's shadow is
+	// older than one picture. RenderVolume moves the old one along.
+	if (isSkin && !isLightMoving && meshMoved && m_shadowVolume[ lightIndex ][meshIndex])
+	{
+		enum { CROWD = 60 };
+		const Real FAR_ = 2.0f;
+		const UnsignedInt frame = WW3D::Get_Frame_Count();
+		if (frame != s_skinBudgetFrame)
+		{
+			s_skinBudgetFrame = frame;
+			s_skinRebuildsThisFrame = 0;
+			s_skinsLastFrame = s_skinsThisFrame;
+			s_skinsThisFrame = 0;
+		}
+		s_skinsThisFrame++;
+		if (s_skinsLastFrame > CROWD && ((frame ^ m_uaNumber) & 1) != 0 && frame - m_skinRebuiltOnFrame[ lightIndex ][meshIndex] < 2
+				&& (currentMeshPos - m_skinLastPos[ lightIndex ][meshIndex]).Length2() < FAR_ * FAR_)
 			isMeshRotating = false;
 	}
 
@@ -2426,6 +2412,8 @@ void W3DVolumetricShadow::updateMeshVolume(Int meshIndex, Int lightIndex, MeshCl
 				{
 					s_skinBudgetFrame = frame;
 					s_skinRebuildsThisFrame = 0;
+					s_skinsLastFrame = s_skinsThisFrame;
+					s_skinsThisFrame = 0;
 				}
 				++s_skinRebuildsThisFrame;
 				m_skinRebuiltOnFrame[ lightIndex ][meshIndex] = frame;
@@ -2525,162 +2513,6 @@ void W3DVolumetricShadow::updateMeshVolume(Int meshIndex, Int lightIndex, MeshCl
 	}
 }
 
-// addSilhouetteEdge ==========================================================
-// It has been determined that the polygon neighbor in the "neighborIndex"
-// of "visible" needs to be added to the silhouette.  We will add those two
-// vertex indices to the silhouette in the order they were specified in
-// "visible" to assure that the constructed edge is in counter clockwise order
-// ============================================================================
-void W3DVolumetricShadow::addSilhouetteEdge(Int meshIndex, PolyNeighbor *visible, PolyNeighbor *hidden )
-{
-	Int i;
-	Int neighborIndex = 0;
-	Short visibleIndexList[ 3 ];
-	Short edgeStart, edgeEnd;
-
-	W3DShadowGeometryMesh *geomMesh=m_geometry->getMesh(meshIndex);
-
-	// sanity
-	assert( visible && hidden );
-
-	//
-	// which index in the neighbor list of "visible" refers to the
-	// polygon "hidden"
-	//
-	for( i = 0; i < MAX_POLYGON_NEIGHBORS; i++ )
-	{
-
-		if( visible->neighbor[ i ].neighborIndex == hidden->myIndex )
-		{
-
-			neighborIndex = i;
-			break;  // exit for
-
-		}
-
-	}
-
-	// get the three vertex indices of "visible"
-	geomMesh->GetPolygonIndex( visible->myIndex, visibleIndexList );
-
-	//
-	// we know that 2 of the 3 vertex indices will be present in the edge.
-	// will construct the edge as follows to ensure we have counter
-	// clockwise order.  note that this assumes the vertices of the
-	// polygons specified in the geometry are in counter clockwise order,
-	// which they are
-	//
-	// 1) [ v1  Absent, v2 Present, v3 Present ] -> edge = (v2, v3)
-	// 2) [ v1 Present, v2  Absent, v3 Present ] -> edge = (v3, v1)
-	// 3) [ v1 Present, v2 Present, v3 Absent  ] -> edge = (v1, v2)
-	//
-	if( (visibleIndexList[ 0 ] !=
-			 visible->neighbor[ neighborIndex ].neighborEdgeIndex[ 0 ]) &&
-			(visibleIndexList[ 0 ] !=
-			visible->neighbor[ neighborIndex ].neighborEdgeIndex[ 1 ]) )
-	{
-
-		// case 1 above
-		edgeStart = visibleIndexList[ 1 ];
-		edgeEnd = visibleIndexList[ 2 ];
-
-	}
-	else if( (visibleIndexList[ 1 ] !=
-					 visible->neighbor[ neighborIndex ].neighborEdgeIndex[ 0 ]) &&
-					 (visibleIndexList[ 1 ] !=
-					 visible->neighbor[ neighborIndex ].neighborEdgeIndex[ 1 ]) )
-	{
-
-		// case 2 above
-		edgeStart = visibleIndexList[ 2 ];
-		edgeEnd = visibleIndexList[ 0 ];
-
-	}
-	else
-	{
-
-		// case 3 above
-		edgeStart = visibleIndexList[ 0 ];
-		edgeEnd = visibleIndexList[ 1 ];
-
-	}
-
-	// add to silhouette edge list
-	addSilhouetteIndices(meshIndex, edgeStart, edgeEnd );
-
-}
-
-// addNeighborlessEdges =======================================================
-// Given a polygon neighbor information, it has been determined that this
-// polygon is visible and has edges which are not connected to other
-// polygons, these edges need to be added to the silhouette.  The edge(s)
-// must be added in such an order that we create silhouette edges in a
-// counter clockwise order.
-// ============================================================================
-void W3DVolumetricShadow::addNeighborlessEdges(Int meshIndex, PolyNeighbor *us )
-{
-	Short vertexIndexList[ 3 ];
-	Int i, j;
-	Short edgeStart, edgeEnd;
-	Bool addEdge;
-
-	// sanity
-	assert( us );
-
-	W3DShadowGeometryMesh *geomMesh = m_geometry->getMesh(meshIndex);
-
-	// get the vertex index list from the geometry
-	geomMesh->GetPolygonIndex( us->myIndex, vertexIndexList );
-
-	//
-	// go through each edge, if these indices to NOT appear TOGETHER in
-	// neighbor list then we must add it.
-	//
-	for( i = 0; i < 3; i++ )
-	{
-
-		// get the edge start and end vertex indices
-		edgeStart = vertexIndexList[ i ];
-		if( i == 2 )
-			edgeEnd = vertexIndexList[ 0 ];  // wraps to begging of list
-		else
-			edgeEnd = vertexIndexList[ i + 1 ];
-
-		// do these two vertices appear in a neighbor list of the poly?
-		addEdge = TRUE;
-		for( j = 0; j < MAX_POLYGON_NEIGHBORS; j++ )
-		{
-
-			if( us->neighbor[ j ].neighborIndex != NO_NEIGHBOR )
-			{
-
-				if( (us->neighbor[ j ].neighborEdgeIndex[ 0 ] == edgeStart &&
-						 us->neighbor[ j ].neighborEdgeIndex[ 1 ] == edgeEnd) ||
-						(us->neighbor[ j ].neighborEdgeIndex[ 1 ] == edgeStart &&
-						 us->neighbor[ j ].neighborEdgeIndex[ 0 ] == edgeEnd) )
-				{
-
-					addEdge = FALSE;
-					break;  // exit for j, no need to search on
-
-				}
-
-			}
-
-		}
-
-		// add the edge if no neighbors have that edge
-		if( addEdge == TRUE )
-		{
-
-			addSilhouetteIndices(meshIndex, edgeStart, edgeEnd );
-
-		}
-
-	}
-
-}
-
 // addSilhouetteIndices =======================================================
 // Add these two indices to the silhouette data
 // ============================================================================
@@ -2706,7 +2538,6 @@ void W3DVolumetricShadow::buildSilhouette(Int meshIndex, Vector3 *lightPosObject
 {
 	PolyNeighbor *polyNeighbor;  // the poly we're looking at right now
 	Vector3 lightVector;  // vector from light to polygon
-	Bool visibleNeighborless;
 	Int numPolys;  // number of polys in our geometry
 	W3DShadowGeometryMesh *geomMesh;
 	Int i, j;
@@ -2723,6 +2554,36 @@ void W3DVolumetricShadow::buildSilhouette(Int meshIndex, Vector3 *lightPosObject
 	meshEdgeStart=m_numSilhouetteIndices[meshIndex];
 
 	numPolys = geomMesh->GetNumPolygon();
+
+	// UA build: a posed skin needs this again in every picture. The same as below without the long way round.
+	if( const Vector3 *at = geomMesh->getPosedVerts() )
+	{
+		static std::vector<UnsignedByte> lit;
+		const UnsignedShort *corner = geomMesh->uaCorners().data();
+		const Int *behind = geomMesh->uaBehind().data();
+		const Vector3 light = *lightPosObject;
+		lit.resize( numPolys );
+		for( i = 0; i < numPolys; i++ )
+		{
+			const Vector3 &a = at[ corner[ i * 3 ] ], &b = at[ corner[ i * 3 + 1 ] ], &c = at[ corner[ i * 3 + 2 ] ];
+			const Real ex = b.X - c.X, ey = b.Y - c.Y, ez = b.Z - c.Z, fx = b.X - a.X, fy = b.Y - a.Y, fz = b.Z - a.Z;
+			lit[ i ] = (a.X - light.X) * (ey * fz - ez * fy) + (a.Y - light.Y) * (ez * fx - ex * fz) + (a.Z - light.Z) * (ex * fy - ey * fx) < 0.0f;
+		}
+		for( i = 0; i < numPolys; i++, corner += 3, behind += 3 )
+		{
+			if( !lit[ i ] )
+				continue;
+			if( corner[ 0 ] != corner[ 1 ] && (behind[ 0 ] == NO_NEIGHBOR || !lit[ behind[ 0 ] ]) )
+				addSilhouetteIndices( meshIndex, corner[ 0 ], corner[ 1 ] );
+			if( corner[ 1 ] != corner[ 2 ] && (behind[ 1 ] == NO_NEIGHBOR || !lit[ behind[ 1 ] ]) )
+				addSilhouetteIndices( meshIndex, corner[ 1 ], corner[ 2 ] );
+			if( corner[ 2 ] != corner[ 0 ] && (behind[ 2 ] == NO_NEIGHBOR || !lit[ behind[ 2 ] ]) )
+				addSilhouetteIndices( meshIndex, corner[ 2 ], corner[ 0 ] );
+		}
+		m_numIndicesPerMesh[ meshIndex ] = m_numSilhouetteIndices[ meshIndex ] - meshEdgeStart;
+		return;
+	}
+
 	for( i = 0; i < numPolys; i++ )
 	{
 		Short poly[ 3 ];
@@ -2761,107 +2622,66 @@ void W3DVolumetricShadow::buildSilhouette(Int meshIndex, Vector3 *lightPosObject
 
 	}
 
-	//
-	// check all our polys using our poly neighbors, where one poly neighbor
-	// is not the same visible status as a neighbor that represents a
-	// silhouette edge
-	//
+	// UA build: the silhouette is every edge of a lit polygon with no polygon or an unlit one behind it, in the winding order of the
+	// lit one. That always gives closed loops.
 	for( i = 0; i < numPolys; i++ )
 	{
-		PolyNeighbor *otherNeighbor;
-
-		// get this poly neighbor ... this is "us"
 		polyNeighbor = geomMesh->GetPolyNeighbor( i );
+		if( !BitIsSet( polyNeighbor->status, POLY_VISIBLE ) )
+			continue;
 
-		// initialize ourselves to not be a visible edge
-		visibleNeighborless = FALSE;
-
-		// check our 3 potential neighbors
+		Short poly[ 3 ];
+		geomMesh->GetPolygonIndex( i, poly );
 		for( j = 0; j < MAX_POLYGON_NEIGHBORS; j++ )
 		{
-
-			// initialize this neighbor to nuttin
-			otherNeighbor = nullptr;
-
-			// get our neighbor if present and cull them if processed
-			if( polyNeighbor->neighbor[ j ].neighborIndex != NO_NEIGHBOR )
-			{
-
-				// get the jth polygon neighbor ... this is "them"
-				otherNeighbor =
-					geomMesh->GetPolyNeighbor(
-						polyNeighbor->neighbor[ j ].neighborIndex );
-
-				//
-				// ignore neighbors that are marked as processed as those
-				// ones have already detected edges if present
-				//
-				if( BitIsSet( otherNeighbor->status, POLY_PROCESSED ) )
-					continue;  // for j
-
-			}
-
-			//
-			// finally, if our own visible status is different from our
-			// neighbor visible status then that defines an edge we must
-			// add to the silhouette.  Also, a visible polygon that has
-			// no neighbor automatically makes a silhouette edge.  Note that
-			// if we have no neighbor we just record the fact that we have
-			// real model end edges to add after this inner j loop;
-			//
-			if( BitIsSet( polyNeighbor->status, POLY_VISIBLE ) )
-			{
-
-				// check for no neighbor edges
-				if( otherNeighbor == nullptr )
-				{
-
-					visibleNeighborless = TRUE;
-
-				}
-				else if( BitIsSet( otherNeighbor->status, POLY_VISIBLE ) == FALSE )
-				{
-
-					// "we" are visible and "they" are not
-					addSilhouetteEdge(meshIndex, polyNeighbor, otherNeighbor );
-
-				}
-
-			}
-			else if( otherNeighbor != nullptr &&
-							 BitIsSet( otherNeighbor->status, POLY_VISIBLE ) )
-			{
-
-				// "they" are visible and "we" are not
-				addSilhouetteEdge(meshIndex, otherNeighbor, polyNeighbor );
-
-			}
-
+			const Int behind = polyNeighbor->neighbor[ j ].neighborIndex;
+			if( poly[ j ] != poly[ (j + 1) % 3 ] &&
+					(behind == NO_NEIGHBOR || !BitIsSet( geomMesh->GetPolyNeighbor( behind )->status, POLY_VISIBLE )) )
+				addSilhouetteIndices( meshIndex, poly[ j ], poly[ (j + 1) % 3 ] );
 		}
-
-		//
-		// if this polygon is visible, add any edges that are not
-		// neighbors of adjacent polygons.
-		//
-		if( visibleNeighborless == TRUE )
-		{
-
-			addNeighborlessEdges(meshIndex, polyNeighbor );
-
-		}
-
-		//
-		// this polyNeighbor is now considered "processed", any other
-		// polygons that reference back to this one can ignore their
-		// processing cause any edges were already detected
-		//
-		BitSet( polyNeighbor->status, POLY_PROCESSED );
-
 	}
 
 	//record number of edge indices contrinuted by this mesh
 	m_numIndicesPerMesh[meshIndex]=m_numSilhouetteIndices[meshIndex]-meshEdgeStart;
 
+}
+
+/// UA build: puts the edges (pairs of vertices) into chains, each one followed by an edge that begins where it ends, as long as there is one.
+/// Looking through all edges for every single one took more time than the rest of the shadow of a man.
+static void uaChain( Short *edges, Int count )
+{
+	static std::vector<Int> first, next;			// the edges that begin at a vertex and are not yet used
+	static std::vector<Short> sorted;
+	const Int pairs = count / 2;
+	if( pairs < 3 )
+		return;
+	Int most = 0, i;
+	for( i = 0; i < count; i++ )
+		most = max( most, (Int)(UnsignedShort)edges[ i ] );
+	if( (Int)first.size() <= most )
+		first.resize( most + 1, -1 );
+	next.resize( pairs );
+	sorted.resize( count );
+	for( i = pairs - 1; i >= 0; i-- )
+	{
+		Int &head = first[ (UnsignedShort)edges[ i * 2 ] ];
+		next[ i ] = head;
+		head = i;
+	}
+	Int done = 0;
+	for( i = 0; i < pairs; i++ )
+	{
+		Int vertex = (UnsignedShort)edges[ i * 2 ];
+		while( first[ vertex ] >= 0 )
+		{
+			const Int edge = first[ vertex ];
+			first[ vertex ] = next[ edge ];
+			sorted[ done++ ] = edges[ edge * 2 ];
+			sorted[ done++ ] = edges[ edge * 2 + 1 ];
+			vertex = (UnsignedShort)edges[ edge * 2 + 1 ];
+		}
+	}
+	memcpy( edges, sorted.data(), count * sizeof( Short ) );
 }
 
 // constructVolume ============================================================
@@ -2935,6 +2755,7 @@ void W3DVolumetricShadow::constructVolume( Vector3 *lightPosObject,Real shadowEx
 #endif
 
 	Short *silhouetteIndices=m_silhouetteIndex[meshIndex];
+	uaChain( silhouetteIndices, indicesPerMesh );
 
 	//Initialize first strip info
 	Short stripStartIndex=silhouetteIndices[ 0 ];
@@ -2961,18 +2782,9 @@ void W3DVolumetricShadow::constructVolume( Vector3 *lightPosObject,Real shadowEx
 	{
 		Short currentEdgeEnd=silhouetteIndices[i+1];
 
-		//look for edge connected to this one and move it next to this edge
-		//in index list.  Rendering edges back-to-back improves vertex cache usage.
-		for (k=i+2; k<indicesPerMesh; k+=2)
-			if (silhouetteIndices[k]==currentEdgeEnd)
-			{
-				//swap the two edges
-				std::swap(silhouetteIndices[i+2], silhouetteIndices[k]);
-				std::swap(silhouetteIndices[i+3], silhouetteIndices[k+1]);
-				break;
-			}
-
-		if (k >= indicesPerMesh)
+		//UA build: uaChain has put connected edges next to each other
+		k = i + 2;
+		if (k >= indicesPerMesh || silhouetteIndices[k] != currentEdgeEnd)
 		{
 			//reached end of strip. Insert final edge.
 			//Check if last edge wraps around to start.
@@ -3790,8 +3602,8 @@ void W3DVolumetricShadowManager::renderShadows( Bool forceStencilFill )
 
  		//According to Nvidia there's a D3D bug that happens if you don't start with a
  		//new dynamic VB each frame - so we force a DISCARD by overflowing the counter.
- 		nShadowIndicesInBuf = 0xffff;
- 		nShadowVertsInBuf = 0xffff;
+ 		nShadowIndicesInBuf = SHADOW_INDEX_SIZE;
+ 		nShadowVertsInBuf = SHADOW_VERTEX_SIZE;
 
 		//Set W3D to some known state
 		VertexMaterialClass *vmat=VertexMaterialClass::Get_Preset(VertexMaterialClass::PRELIT_DIFFUSE);
@@ -4406,6 +4218,8 @@ int W3DShadowGeometryManager::Load_Geom(RenderObjClass *robj, const char *name)
 
 	newgeom->Set_Name(name);
 
+	{
+	UASpike spike("late: shadow volume of a new model", 4.0);
 	switch (robj->Class_ID())
 	{
 		case RenderObjClass::CLASSID_HLOD:
@@ -4417,6 +4231,7 @@ int W3DShadowGeometryManager::Load_Geom(RenderObjClass *robj, const char *name)
 		default:
 			break;	//unknown render object type
 	};
+	}
 
 	if (res != TRUE)
 	{

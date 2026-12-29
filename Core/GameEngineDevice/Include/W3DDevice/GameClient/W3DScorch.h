@@ -63,13 +63,29 @@ private:
 		Vector3 location;
 		Real radius;
 		Int scorchType;
+		UnsignedInt since;    ///< UA build: when it started to come or to go, in milliseconds of the match
 	} TScorch;
+
+	/// UA build: vertices and indices of one draw call
+	struct Batch
+	{
+		DX8VertexBufferClass* vertices = nullptr;
+		DX8IndexBufferClass* indices = nullptr;
+		Int maxVertices = 0;
+		Int maxIndices = 0;
+		Int numVertices = 0;
+		Int numIndices = 0;
+	};
 
 	enum
 	{
 		MAX_SCORCH_VERTEX = 32768,
 		MAX_SCORCH_INDEX = 65535,
 		MAX_SCORCH_MARKS = 500,
+		MAX_FADING_VERTEX = 8192,
+		MAX_FADING_INDEX = 49152,
+		COMING_TIME = 350,    ///< milliseconds a new mark takes to its full strength
+		GOING_TIME = 2500,    ///< milliseconds the oldest one takes to go when there are too many
 		SCORCH_MARKS_IN_TEXTURE = 9,
 		SCORCH_PER_ROW = 3,
 	};
@@ -82,16 +98,21 @@ private:
 	};
 
 	Bool isDuplicate(const TScorch& scorch) const;
-	void updateScorches(WorldHeightMap& map);    ///< Update m_vertexScorch and m_indexScorch so all scorches will be drawn.
-	WriteScorchResult writeScorchToBuffer(const TScorch& scorch, WorldHeightMap& map, UnsignedInt diffuse,
-	                                      VertexFormatXYZDUV1* curVb, UnsignedShort* curIb);
+	void updateScorches(WorldHeightMap& map);    ///< Update the batch of the lasting scorches.
+	void updateFading(WorldHeightMap& map, UnsignedInt now);    ///< UA build: the marks that come or go, written anew for each picture
+	void settle(UnsignedInt now);    ///< UA build: marks at full strength go over to the lasting ones
+	static UnsignedInt groundShade(Real alpha);
+	static WriteScorchResult writeScorchToBuffer(const TScorch& scorch, WorldHeightMap& map, UnsignedInt diffuse,
+	                                             VertexFormatXYZDUV1* vb, UnsignedShort* ib, Batch& batch);
 
-	DX8VertexBufferClass* m_vertexScorch;    ///< Scorch vertex buffer.
-	DX8IndexBufferClass* m_indexScorch;    ///< indices defining a triangles for the scorch drawing.
+	Batch m_lasting;    ///< all marks at full strength, written only when one is added
+	Batch m_fading;    ///< UA build: the few that come or go
+	Int m_numComingIndices;    ///< the first part of m_fading: drawn before the lasting ones, the rest after them
+	UnsignedInt m_lastingShade;    ///< light of the ground the lasting ones were written with
 	TextureClass* m_scorchTexture;    ///< Scorch mark texture
-	Int m_curNumScorchVertices;    ///< number of vertices used in m_vertexScorch.
-	Int m_curNumScorchIndices;    ///< number of indices used in m_indexScorch.
 	std::deque<TScorch> m_scorches;
+	std::deque<TScorch> m_coming;
+	std::deque<TScorch> m_going;
 	Bool m_needBufferRecompute;
 	Bool m_deduplicateScorches;
 };

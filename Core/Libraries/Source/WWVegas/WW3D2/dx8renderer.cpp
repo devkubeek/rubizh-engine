@@ -38,6 +38,8 @@
 //#define ENABLE_CATEGORY_LOG
 //#define ENABLE_STRIPING
 
+#include <map>
+#include <utility>
 #include "dx8renderer.h"
 #include "dx8wrapper.h"
 #include "Renderer.h"
@@ -59,6 +61,15 @@
 #include "camera.h"
 #include "stripoptimizer.h"
 #include "meshgeometry.h"
+#include "htree.h"
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
+#include <system_error>
+#include <thread>
+#ifdef __APPLE__
+#include <pthread.h>
+#endif
 
 /*
 ** Global Instance of the DX8MeshRender
@@ -701,7 +712,7 @@ void DX8FVFCategoryContainer::Change_Polygon_Renderer_Material(
 
 unsigned DX8FVFCategoryContainer::Define_FVF(MeshModelClass* mmc,bool enable_lighting)
 {
-	if ((!!mmc->Get_Flag(MeshGeometryClass::SORT)) && WW3D::Is_Sorting_Enabled()) {
+	if ((!!mmc->Get_Flag(MeshGeometryClass::SORT)) && WW3D::Is_Sorting_Of_Buffers()) {
 		return dynamic_fvf_type;
 	}
 
@@ -828,6 +839,7 @@ bool DX8RigidFVFCategoryContainer::Check_If_Mesh_Fits(MeshModelClass* mmc)
 		required_polygons+=mmc->Get_Gap_Filler()->Get_Polygon_Count();
 	}
 	unsigned required_indices=required_polygons*3*mmc->Get_Pass_Count();
+	if (!sorting) required_indices*=UALess::ROOM;
 	unsigned available_indices=index_buffer->Get_Index_Count()-used_indices;
 	if (
 		required_vertices<=available_vertices &&
@@ -1200,6 +1212,10 @@ void DX8FVFCategoryContainer::Generate_Texture_Categories(Vertex_Split_Table& sp
 	*/
 	if (!index_buffer) {
 		int ib_size=12000;
+		if (!sorting) {
+			ib_size*=UALess::ROOM;
+			index_count*=UALess::ROOM;
+		}
 		if (ib_size<index_count) ib_size=index_count;
 		if (sorting) {
 			index_buffer=NEW_REF(SortingIndexBufferClass,(ib_size));
@@ -1235,7 +1251,7 @@ void DX8FVFCategoryContainer::Generate_Texture_Categories(Vertex_Split_Table& sp
 
 #ifdef DEBUG_CRASHING
 		int new_inds=used_indices-old_used_indices;
-		WWASSERT(new_inds<=polygon_count*3);
+		WWASSERT(new_inds<=polygon_count*3*UALess::ROOM);
 #endif
 	}
 }
@@ -1283,6 +1299,303 @@ void DX8SkinFVFCategoryContainer::Log(bool only_visible)
 
 // ----------------------------------------------------------------------------
 
+namespace
+{
+	struct UASkinBuffer { DX8VertexBufferClass *Buffer; unsigned Used; };
+	std::vector<UASkinBuffer> _UASkinBuffers;
+	unsigned _UASkinPicture = 1;
+	const unsigned UA_SKIN_BUFFER = 65535;			// vertices: an index has 16 bits
+	const unsigned UA_MOST_SKIN_BUFFERS = 48;
+
+	/// a buffer with room for so many vertices
+	unsigned UA_Skin_Buffer_For(unsigned vertices)
+	{
+		unsigned at = 0;
+		while (at < _UASkinBuffers.size() && _UASkinBuffers[at].Used + vertices > UA_SKIN_BUFFER)
+			++at;
+		if (at == _UASkinBuffers.size())
+		{
+			unsigned usage = DX8VertexBufferClass::USAGE_DYNAMIC;
+			if (DX8Wrapper::Get_Current_Caps()->Support_NPatches())
+				usage |= DX8VertexBufferClass::USAGE_NPATCHES;
+			_UASkinBuffers.push_back({ NEW_REF(DX8VertexBufferClass, (dynamic_fvf_type, UA_SKIN_BUFFER, (DX8VertexBufferClass::UsageType)usage)), 0 });
+		}
+		return at;
+	}
+
+	bool UA_Is_Bent(MeshClass *mesh, const HTreeClass *tree)
+	{
+		const MeshClass::UASkinPlace &place = mesh->UASkin;
+		if (place.Picture != _UASkinPicture || place.Of != mesh->Peek_Model() || place.Pose.size() != (size_t)tree->Num_Pivots())
+			return false;
+		for (int i = 0; i < tree->Num_Pivots(); ++i)
+			if (memcmp(&place.Pose[i], &tree->Get_Transform(i), sizeof(Matrix3D)) != 0)
+				return false;
+		return true;
+	}
+
+	/// the vertices as Get_Deformed_Vertices gives them, straight into the buffer
+	void UA_Bend(MeshModelClass *model, const HTreeClass *tree, VertexFormatXYZNDUV2 *to)
+	{
+		const int count = model->Get_Vertex_Count();
+		const Vector3 *from = model->Get_Vertex_Array(), *normal = model->Get_Vertex_Normal_Array();
+		const uint16 *bone = model->Get_Vertex_Bone_Links();
+		const Vector2 *uv0 = model->Get_UV_Array_By_Index(0), *uv1 = model->Get_UV_Array_By_Index(1);
+		const unsigned *diffuse = model->Get_Color_Array(0, false);
+		for (int v = 0; v < count;)
+		{
+			const int link = bone[v];
+			const Matrix3D &tm = tree->Get_Transform(link);
+			const float a0 = tm[0][0], a1 = tm[0][1], a2 = tm[0][2], a3 = tm[0][3];
+			const float b0 = tm[1][0], b1 = tm[1][1], b2 = tm[1][2], b3 = tm[1][3];
+			const float c0 = tm[2][0], c1 = tm[2][1], c2 = tm[2][2], c3 = tm[2][3];
+			for (; v < count && bone[v] == link; ++v)
+			{
+				const float x = from[v].X, y = from[v].Y, z = from[v].Z, i = normal[v].X, j = normal[v].Y, k = normal[v].Z;
+				VertexFormatXYZNDUV2 &d = to[v];
+				d.x = a0 * x + a1 * y + a2 * z + a3;
+				d.y = b0 * x + b1 * y + b2 * z + b3;
+				d.z = c0 * x + c1 * y + c2 * z + c3;
+				d.nx = a0 * i + a1 * j + a2 * k;
+				d.ny = b0 * i + b1 * j + b2 * k;
+				d.nz = c0 * i + c1 * j + c2 * k;
+				d.diffuse = diffuse ? diffuse[v] : 0xFFFFFFFF;
+				d.u1 = uv0 ? uv0[v].X : 0.0f;
+				d.v1 = uv0 ? uv0[v].Y : 0.0f;
+				d.u2 = uv1 ? uv1[v].X : 0.0f;
+				d.v2 = uv1 ? uv1[v].Y : 0.0f;
+			}
+		}
+		model->UA_Soft_Vertices(tree, [to](int v, const Vector3 &at, const Vector3 &n)
+		{
+			VertexFormatXYZNDUV2 &d = to[v];
+			d.x = at.X; d.y = at.Y; d.z = at.Z;
+			d.nx = n.X; d.ny = n.Y; d.nz = n.Z;
+		});
+	}
+}
+
+namespace
+{
+	/// a skin that has to be bent for this picture
+	struct UABendJob { MeshClass *Mesh; MeshModelClass *Model; const HTreeClass *Tree; unsigned Buffer; VertexFormatXYZNDUV2 *To; };
+	std::vector<UABendJob> _UABends;
+
+	/// A few threads that help to bend a crowd. They only read models and poses and write each into a place of its own, while the main thread
+	/// works along and waits for the last one, so nobody else ever sees a half bent man.
+	class UABenders
+	{
+	public:
+		void Run()
+		{
+			const int jobs = (int)_UABends.size();
+			if (jobs < ENOUGH || !Start())
+			{
+				for (UABendJob &job : _UABends)
+					Bend(job);
+				return;
+			}
+			{
+				std::lock_guard<std::mutex> lock(Mutex);
+				Jobs = jobs;
+				Done.store(0, std::memory_order_relaxed);
+				Next.store(0, std::memory_order_relaxed);
+				Inside = 0;
+				++Round;
+			}
+			Wake.notify_all();
+			Work(jobs);
+			while (Done.load(std::memory_order_acquire) < jobs)
+				std::this_thread::yield();
+			// nobody may still look at the list when it is emptied
+			std::unique_lock<std::mutex> lock(Mutex);
+			Jobs = 0;
+			Left.wait(lock, [this] { return Inside == 0; });
+		}
+
+	private:
+		enum { ENOUGH = 12, MOST = 3 };
+
+		static void Bend(UABendJob &job)
+		{
+			if (job.To)
+				UA_Bend(job.Model, job.Tree, job.To);
+		}
+
+		void Work(int jobs)
+		{
+			for (int at; (at = Next.fetch_add(1, std::memory_order_relaxed)) < jobs;)
+			{
+				Bend(_UABends[at]);
+				Done.fetch_add(1, std::memory_order_release);
+			}
+		}
+
+		bool Start()
+		{
+			if (Started)
+				return Threads > 0;
+			Started = true;
+			const int wanted = MIN((int)MOST, (int)std::thread::hardware_concurrency() - 2);
+			for (int i = 0; i < wanted; ++i)
+			{
+				try { std::thread([this] { Wait(); }).detach(); }
+				catch (const std::system_error &) { break; }
+				++Threads;
+			}
+			return Threads > 0;
+		}
+
+		void Wait()
+		{
+#ifdef __APPLE__
+			pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
+			unsigned seen = 0;
+			std::unique_lock<std::mutex> lock(Mutex);
+			for (;;)
+			{
+				Wake.wait(lock, [&] { return Round != seen; });
+				seen = Round;
+				if (Jobs == 0)
+					continue;			// too late, all is done
+				++Inside;
+				const int jobs = Jobs;
+				lock.unlock();
+				Work(jobs);
+				lock.lock();
+				if (--Inside == 0)
+					Left.notify_one();
+			}
+		}
+
+		std::mutex Mutex;
+		std::condition_variable Wake, Left;
+		std::atomic<int> Next{0}, Done{0};
+		int Jobs = 0, Inside = 0, Threads = 0;
+		unsigned Round = 0;
+		bool Started = false;
+	};
+
+	void UA_Bend_All()
+	{
+		if (_UABends.empty())
+			return;
+		// every buffer is locked once, over all that comes into it
+		for (unsigned at = 0; at < _UASkinBuffers.size(); ++at)
+		{
+			unsigned first = UA_SKIN_BUFFER, last = 0;
+			for (const UABendJob &job : _UABends)
+				if (job.Buffer == at)
+				{
+					first = MIN(first, job.Mesh->UASkin.Offset);
+					last = MAX(last, job.Mesh->UASkin.Offset + job.Model->Get_Vertex_Count());
+				}
+			if (first >= last)
+				continue;
+			DX8VertexBufferClass *buffer = _UASkinBuffers[at].Buffer;
+			const unsigned size = buffer->FVF_Info().Get_FVF_Size();
+			unsigned char *to = nullptr;
+			if (FAILED(buffer->Get_DX8_Vertex_Buffer()->Lock(first * size, (last - first) * size, &to, D3DLOCK_NOSYSLOCK | (first == 0 ? D3DLOCK_DISCARD : D3DLOCK_NOOVERWRITE))) || !to)
+				continue;
+			for (UABendJob &job : _UABends)
+				if (job.Buffer == at)
+					job.To = (VertexFormatXYZNDUV2 *)(to + (job.Mesh->UASkin.Offset - first) * size);
+		}
+		static UABenders *s_benders = new UABenders;			// never destroyed: its threads sleep until the process ends
+		s_benders->Run();
+		for (unsigned at = 0; at < _UASkinBuffers.size(); ++at)
+			for (const UABendJob &job : _UABends)
+				if (job.Buffer == at && job.To)
+				{
+					_UASkinBuffers[at].Buffer->Get_DX8_Vertex_Buffer()->Unlock();
+					break;
+				}
+		for (const UABendJob &job : _UABends)
+		{
+			if (!job.To)
+				continue;			// no memory of the card: he is left out of this picture
+			MeshClass::UASkinPlace &place = job.Mesh->UASkin;
+			place.Of = job.Model;
+			place.Pose.resize(job.Tree->Num_Pivots());
+			for (int i = 0; i < job.Tree->Num_Pivots(); ++i)
+				place.Pose[i] = job.Tree->Get_Transform(i);
+			place.Picture = _UASkinPicture;
+		}
+		_UABends.clear();
+	}
+}
+
+void UASkins::New_Picture()
+{
+	if (++_UASkinPicture == 0)
+		_UASkinPicture = 1;
+	for (UASkinBuffer &b : _UASkinBuffers)
+		b.Used = 0;
+}
+
+void UASkins::Release()
+{
+	New_Picture();
+	for (UASkinBuffer &b : _UASkinBuffers)
+		REF_PTR_RELEASE(b.Buffer);
+	_UASkinBuffers.clear();
+}
+
+void DX8SkinFVFCategoryContainer::UA_Render_Kept()
+{
+	if (_UASkinBuffers.size() >= UA_MOST_SKIN_BUFFERS)
+		UASkins::New_Picture();			// drawn again and again without the end of a picture
+
+	unsigned buffers = 0;
+	for (MeshClass *mesh = VisibleSkinHead; mesh != nullptr; mesh = mesh->Peek_Next_Visible_Skin())
+	{
+		const HTreeClass *tree = mesh->Get_Container()->Get_HTree();
+		MeshModelClass *model = mesh->Peek_Model();
+		MeshClass::UASkinPlace &place = mesh->UASkin;
+		if (!UA_Is_Bent(mesh, tree))
+		{
+			const unsigned count = model->Get_Vertex_Count();
+			place.Picture = 0;
+			place.Buffer = UA_Skin_Buffer_For(count);
+			place.Offset = _UASkinBuffers[place.Buffer].Used;
+			_UASkinBuffers[place.Buffer].Used += count;
+			model->UA_Ready_To_Bend(tree);
+			_UABends.push_back({ mesh, model, tree, place.Buffer, nullptr });
+			DX8_RECORD_SKIN_RENDER(mesh->Get_Num_Polys(), count);
+		}
+		buffers = MAX(buffers, place.Buffer + 1);
+	}
+
+	UA_Bend_All();
+
+	for (unsigned at = 0; at < buffers; ++at)
+	{
+		bool any = false;
+		for (MeshClass *mesh = VisibleSkinHead; mesh != nullptr; mesh = mesh->Peek_Next_Visible_Skin())
+		{
+			const bool here = mesh->UASkin.Buffer == at && mesh->UASkin.Picture != 0;
+			mesh->Set_Base_Vertex_Offset(here ? (int)mesh->UASkin.Offset : VERTEX_BUFFER_OVERFLOW);
+			any |= here;
+		}
+		if (!any)
+			continue;
+		Renderer::Set_Vertex_Buffer(_UASkinBuffers[at].Buffer);
+		Renderer::Set_Index_Buffer(index_buffer, 0);
+		for (unsigned pass = 0; pass < passes; ++pass)
+		{
+			TextureCategoryListIterator it(&visible_texture_category_list[pass]);
+			while (!it.Is_Done())
+			{
+				it.Peek_Obj()->Render();
+				it.Next();
+			}
+		}
+		Render_Procedural_Material_Passes();
+	}
+	Renderer::Set_Vertex_Buffer(nullptr);		// it is written into again
+}
+
 void DX8SkinFVFCategoryContainer::Render()
 {
 	SNAPSHOT_SAY(("DX8SkinFVFCategoryContainer::Render()"));
@@ -1294,6 +1607,17 @@ void DX8SkinFVFCategoryContainer::Render()
 
 	Renderer::Set_Vertex_Buffer(nullptr);	// Free up the reference to the current vertex buffer
 														// (in case it is the dynamic, which may have to be resized)
+
+	if (!sorting && UASkins::Keep)
+	{
+		UA_Render_Kept();
+		for (unsigned pass=0;pass<passes;++pass) {
+			while (DX8TextureCategoryClass * tex = visible_texture_category_list[pass].Remove_Head()) {
+			}
+		}
+		clearVisibleSkinList();
+		return;
+	}
 
 	//'Generals' customization to allow more than 65535 vertices
 	unsigned int maxVertexCount=VisibleVertexCount;
@@ -1438,7 +1762,7 @@ bool DX8SkinFVFCategoryContainer::Check_If_Mesh_Fits(MeshModelClass* mmc)
 		required_polygons+=mmc->Get_Gap_Filler()->Get_Polygon_Count();
 	}
 
-	if ((required_polygons*3*mmc->Get_Pass_Count())<=index_buffer->Get_Index_Count()-used_indices) {
+	if ((required_polygons*3*mmc->Get_Pass_Count()*(sorting ? 1 : UALess::ROOM))<=index_buffer->Get_Index_Count()-used_indices) {
 		return true;
 	}
 	return false;
@@ -1623,15 +1947,11 @@ unsigned DX8TextureCategoryClass::Add_Mesh(
 				pass);
 			PolygonRendererList.Add_Tail(p_renderer);
 
-			IndexBufferClass::AppendLockClass l(index_buffer,index_offset,index_count);
-			unsigned short* dst_indices=l.Get_Index_Array();
-
-			unsigned short vmin=0xffff;
-			unsigned short vmax=0;
-
 			/*
-			** Iterate over the polys for this pass, adding each one that matches this texture+material+shader
+			** Iterate over the polys for this pass, taking each one that matches this texture+material+shader
 			*/
+			std::vector<unsigned> indices;
+			indices.reserve(index_count);
 			for (int i=0;i<poly_count;++i) {
 				bool all_textures_same = true;
 				for (unsigned int stage = 0; stage < MeshMatDescClass::MAX_TEX_STAGES; stage++) {
@@ -1641,35 +1961,51 @@ unsigned DX8TextureCategoryClass::Add_Mesh(
 				ShaderClass shd=split_table.Peek_Shader(i,pass);
 
 				if (all_textures_same && Equal_Material(mat,material) && shd==shader) {
-					unsigned short idx;
-
-					idx=(unsigned short)(src_indices[i][0]+vertex_offset);
-					vmin=MIN(vmin,idx);
-					vmax=MAX(vmax,idx);
-					*dst_indices++=idx;
-//					WWDEBUG_SAY(("%d, ",idx));
-
-					idx=(unsigned short)(src_indices[i][1]+vertex_offset);
-					vmin=MIN(vmin,idx);
-					vmax=MAX(vmax,idx);
-					*dst_indices++=idx;
-//					WWDEBUG_SAY(("%d, ",idx));
-
-					idx=(unsigned short)(src_indices[i][2]+vertex_offset);
-					vmin=MIN(vmin,idx);
-					vmax=MAX(vmax,idx);
-					*dst_indices++=idx;
-//					WWDEBUG_SAY(("%d",idx));
+					indices.push_back(src_indices[i][0]);
+					indices.push_back(src_indices[i][1]);
+					indices.push_back(src_indices[i][2]);
 				}
 			}
 
-			WWASSERT((vmax-vmin)<split_table.Get_Mesh_Model_Class()->Get_Vertex_Count());
+			unsigned vmin=0xffff;
+			unsigned vmax=0;
+			for (unsigned idx : indices) {
+				vmin=MIN(vmin,idx);
+				vmax=MAX(vmax,idx);
+			}
+			WWASSERT((vmax-vmin)<split_table.Get_Vertex_Count());
 
 			/*
 			** Remember the min and max vertex indices that these polygons used (for optimization)
 			*/
-			p_renderer->Set_Vertex_Index_Range(vmin,vmax-vmin+1);
-			WWASSERT(index_count<=unsigned(split_table.Get_Polygon_Count()*3));
+			p_renderer->Set_Vertex_Index_Range(vmin+vertex_offset,vmax-vmin+1);
+
+			/*
+			** UA build: only what covers what lies behind it may change its order, see UALess.h. Skins have their corners in the
+			** space of their bones, their levels are made from the man who stands there (mesh.cpp).
+			*/
+			bool room=false;
+			const bool solid = index_buffer->Type()!=BUFFER_TYPE_SORTING && index_buffer->Type()!=BUFFER_TYPE_DYNAMIC_SORTING
+				&& shader.Get_Dst_Blend_Func()==ShaderClass::DSTBLEND_ZERO;
+			if (solid) {
+				MeshModelClass* model=split_table.Get_Mesh_Model_Class();
+				UALess::Order(indices,split_table.Get_Vertex_Count());
+				const bool skin=model->Get_Flag(MeshModelClass::SKIN)!=0;
+				if (split_table.Get_Pass_Count()==1 && !model->Get_Gap_Filler() && (!skin || UALess::Posed)
+					&& !model->Get_Flag(MeshModelClass::ALIGNED) && !model->Get_Flag(MeshModelClass::ORIENTED)) {
+					room=UALess::Begin(p_renderer,indices,skin ? UALess::Posed : split_table.Get_Vertex_Array(),
+						skin ? UALess::Posed_Normals : split_table.Get_Vertex_Normal_Array(),
+						split_table.Get_UV_Array(0),split_table.Get_Vertex_Count(),int(polygons)!=poly_count);
+				}
+			}
+
+			index_count=unsigned(indices.size());
+			IndexBufferClass::AppendLockClass l(index_buffer,index_offset,index_count);
+			unsigned short* dst_indices=l.Get_Index_Array();
+			for (unsigned idx : indices) {
+				*dst_indices++=(unsigned short)(idx+vertex_offset);
+			}
+			if (room) index_count*=UALess::ROOM;
 		}
 	}
 
@@ -1677,6 +2013,26 @@ unsigned DX8TextureCategoryClass::Add_Mesh(
 }
 
 // ----------------------------------------------------------------------------
+
+bool (*g_uaBeforeMesh)(MeshClass *, TextureBaseClass *, const Matrix3D &) = nullptr;
+void (*g_uaAfterMesh)() = nullptr;
+
+// UA build: the same material, seen through; sixteen steps, each made once
+static VertexMaterialClass *UA_Faded_Material(VertexMaterialClass *material, float fade)
+{
+	static std::map<std::pair<VertexMaterialClass *, int>, VertexMaterialClass *> s_made;
+	if (!material)
+		return nullptr;
+	const int step = fade <= 0.0f ? 0 : (int)(fade * 15.0f + 0.5f);
+	VertexMaterialClass *&made = s_made[std::make_pair(material, step)];
+	if (!made)
+	{
+		material->Add_Ref();		// its address is the key
+		made = material->Clone();
+		made->Set_Opacity(material->Get_Opacity() * step / 15.0f);
+	}
+	return made;
+}
 
 void DX8TextureCategoryClass::Render()
 {
@@ -1872,7 +2228,13 @@ void DX8TextureCategoryClass::Render()
 		if (!DX8RendererDebugger::Is_Enabled() || !mesh->Is_Disabled_By_Debugger()) {
 
 		if ((!!mesh->Peek_Model()->Get_Flag(MeshGeometryClass::SORT)) && WW3D::Is_Sorting_Enabled()) {
+			// UA build: the disc of a rotor comes and goes. It is drawn later, from a list that keeps the material, so each step of it has a material of its own
+			VertexMaterialClass *faded = mesh->UA_Fade < 0.99f && !MeshClass::UA_Whole ? UA_Faded_Material(vmaterial, mesh->UA_Fade) : nullptr;
+			if (faded)
+				Renderer::Set_Material(faded);
 			renderer->Render_Sorted(mesh->Get_Base_Vertex_Offset(),mesh->Get_Bounding_Sphere());
+			if (faded)
+				Renderer::Set_Material(vmaterial);
 		} else {
 			//non-transparent mesh that will be rendered immediately.  Okay to adjust the shader/material
 			//if necessary
@@ -1906,11 +2268,18 @@ void DX8TextureCategoryClass::Render()
 						theAlphaShader = theShader;	//keep using additive blending.
 					}
 					vmaterial->Set_Opacity(mesh->Get_Alpha_Override());
-					Renderer::Set_Shader(theAlphaShader);
+					if (mesh->UA_Fade < 0.99f)		// UA build: the blades of a fast rotor hide nothing that is drawn after them
+					{
+						ShaderClass ghost = theAlphaShader;
+						ghost.Set_Depth_Mask(ShaderClass::DEPTH_WRITE_DISABLE);
+						Renderer::Set_Shader(ghost);
+					}
+					else
+						Renderer::Set_Shader(theAlphaShader);
 					Renderer::Apply_Render_State_Changes();
 					DX8Wrapper::Set_DX8_Render_State(D3DRS_ALPHAREF,(int)((float)0x60*mesh->Get_Alpha_Override()));
 
-					renderer->Render(mesh->Get_Base_Vertex_Offset());
+					renderer->Render(mesh->Get_Base_Vertex_Offset(),mesh);
 
 					DX8Wrapper::Set_DX8_Render_State(D3DRS_ALPHAREF,0x60);
 					vmaterial->Set_Opacity(oldOpacity);	//restore previous value
@@ -1918,7 +2287,7 @@ void DX8TextureCategoryClass::Render()
 					Renderer::Set_Shader(theShader);	//restore previous value
 				}
 				else
-					renderer->Render(mesh->Get_Base_Vertex_Offset());
+					renderer->Render(mesh->Get_Base_Vertex_Offset(),mesh);
 
 				if (oldMapper)	//did we override the uv offset?
 				{	oldMapper->Set_LastUsedSyncTime(oldUVOffsetSyncTime);
@@ -1928,7 +2297,12 @@ void DX8TextureCategoryClass::Render()
 				Renderer::Set_Material(vmaterial);	//restore previous material.
 			}
 			else
-				renderer->Render(mesh->Get_Base_Vertex_Offset());
+			{
+				const bool own = g_uaBeforeMesh && g_uaBeforeMesh(mesh, Peek_Texture(0), *world_transform);
+				renderer->Render(mesh->Get_Base_Vertex_Offset(),mesh);
+				if (own)
+					g_uaAfterMesh();
+			}
 		}
 //--------------------------------------------------------------------
 		if (mesh->Get_ObjectScale() != 1.0f)
@@ -2023,7 +2397,7 @@ static void Add_Rigid_Mesh_To_Container(FVFCategoryList* container_list,unsigned
 {
 	WWASSERT(container_list);
 	DX8FVFCategoryContainer * container = nullptr;
-	bool sorting=((!!mmc->Get_Flag(MeshModelClass::SORT)) && WW3D::Is_Sorting_Enabled() && (mmc->Get_Sort_Level() == SORT_LEVEL_NONE));
+	bool sorting=((!!mmc->Get_Flag(MeshModelClass::SORT)) && WW3D::Is_Sorting_Of_Buffers() && (mmc->Get_Sort_Level() == SORT_LEVEL_NONE));
 
 	FVFCategoryListIterator it(container_list);
 	while (!it.Is_Done()) {
@@ -2066,7 +2440,7 @@ void DX8MeshRendererClass::Register_Mesh_Type(MeshModelClass* mmc)
 	WWDEBUG_SAY(("Registering mesh: %s (%d polys, %d verts + %d gap polygons)",mmc->Get_Name(),mmc->Get_Polygon_Count(),mmc->Get_Vertex_Count(),mmc->Get_Gap_Filler_Polygon_Count()));
 #endif
 	bool skin=(mmc->Get_Flag(MeshModelClass::SKIN) && mmc->VertexBoneLink);
-	bool sorting=((!!mmc->Get_Flag(MeshModelClass::SORT)) && WW3D::Is_Sorting_Enabled() && (mmc->Get_Sort_Level() == SORT_LEVEL_NONE));
+	bool sorting=((!!mmc->Get_Flag(MeshModelClass::SORT)) && WW3D::Is_Sorting_Of_Buffers() && (mmc->Get_Sort_Level() == SORT_LEVEL_NONE));
 
 	if (skin) {
 
@@ -2179,6 +2553,7 @@ void DX8MeshRendererClass::Flush()
 
 	WWPROFILE("DX8MeshRenderer::Flush");
 	if (!camera) return;
+	UALess::New_Camera(camera);
 	Log_Statistics_String(true);
 
 	/*

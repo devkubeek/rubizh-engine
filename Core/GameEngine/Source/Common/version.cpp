@@ -323,7 +323,7 @@ UnicodeString Version::getUnicodeBuildUserOrGitCommitAuthorName() const
 UnicodeString Version::getUnicodeProductTitle() const
 {
 	// @todo Make configurable
-	return L"GeneralsX";
+	return L"RUBIZH";
 }
 
 UnicodeString Version::getUnicodeProductVersion() const
@@ -485,7 +485,7 @@ UnicodeString Version::getUnicodeProjectWatermark() const
 		snprintf(versionSuffix, sizeof(versionSuffix), " - %s", formattedTag);
 	}
 
-	snprintf(finalCredit, sizeof(finalCredit), "GeneralsX - Cross Platform C&C Generals%s", versionSuffix);
+	snprintf(finalCredit, sizeof(finalCredit), "RUBIZH%s", versionSuffix);
 
 	UnicodeString watermark;
 	watermark.translate(finalCredit);

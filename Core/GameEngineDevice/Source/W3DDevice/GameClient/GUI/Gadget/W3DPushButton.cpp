@@ -54,6 +54,7 @@
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/GadgetPushButton.h"
 #include "GameClient/Display.h"
+#include "GameClient/UAScenes.h"
 #include "GameClient/UAStyle.h"
 #include "W3DDevice/GameClient/W3DGameWindow.h"
 #include "W3DDevice/GameClient/W3DDisplay.h"
@@ -127,6 +128,14 @@ static void drawButtonText( GameWindow *window, WinInstanceData *instData )
 		}
 		else
 			textColor = GameMakeColor( 232, 230, 220, 255 );
+	}
+
+	// UA build: the golden button is written in capitals on every page
+	if( UAStyle_on() && GadgetButtonGetMiddleEnabledImage( window ) && UAStyle_isPrimary( instData->m_decoratedNameString ) )
+	{
+		const UnicodeString large = uakit::capitals( text->getText() );
+		if( large.compare( text->getText() ) != 0 )
+			text->setText( large );
 	}
 
 	// set our font to that of our parent if not the same
@@ -326,8 +335,29 @@ void W3DGadgetPushButtonImageDraw( GameWindow *window,
 	}
 }
 
+static void drawImageOne( GameWindow *window, WinInstanceData *instData );
+
 void W3DGadgetPushButtonImageDrawOne( GameWindow *window,
 																	 WinInstanceData *instData )
+{
+	// UA build: in a frame with cut corners the picture, its clock and its light lose the same corners
+	const Real cut = UAHud_cornerCut( window );
+	if( cut > 0.0f )
+	{
+		IRegion2D place;
+		window->winGetScreenPosition( &place.lo.x, &place.lo.y );
+		window->winGetSize( &place.hi.x, &place.hi.y );
+		place.hi.x += place.lo.x;
+		place.hi.y += place.lo.y;
+		TheDisplay->uaCutCorners( place, cut );
+		drawImageOne( window, instData );
+		TheDisplay->uaCutCorners( place, 0.0f );
+	}
+	else
+		drawImageOne( window, instData );
+}
+
+static void drawImageOne( GameWindow *window, WinInstanceData *instData )
 {
 	const Image *image = nullptr;
 	ICoord2D size, start, end;
@@ -369,8 +399,15 @@ void W3DGadgetPushButtonImageDrawOne( GameWindow *window,
 	}
 
 
+	// UA build: a single machine or man stands alive in the frame of its portrait
+	IRegion2D place;
+	window->winGetScreenPosition( &place.lo.x, &place.lo.y );
+	window->winGetSize( &place.hi.x, &place.hi.y );
+	place.hi.x += place.lo.x;
+	place.hi.y += place.lo.y;
+
 	// draw the image
-	if( image )
+	if( image && !UAHud_drawLiving( window, place ) )
 	{
 
 		// get window position

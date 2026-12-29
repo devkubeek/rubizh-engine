@@ -45,7 +45,9 @@
 #include "GameLogic/PhysicsTimeStep.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/ScriptEngine.h"
+#include "GameLogic/UACrew.h"
 #include "GameLogic/TerrainLogic.h"
+#include "GameLogic/UAJump.h"
 #include "GameLogic/Weapon.h"
 #include "GameLogic/LogicRandomValue.h"
 
@@ -406,6 +408,14 @@ void PhysicsBehavior::applyMotiveForce( const Coord3D *force )
 }
 
 //-------------------------------------------------------------------------------------------------
+void PhysicsBehavior::uaTakeOff(Real up)
+{
+	m_vel.z = up;
+	m_velMag = INVALID_VEL_MAG;
+	setFlag(UA_FLIES, true);
+}
+
+//-------------------------------------------------------------------------------------------------
 void PhysicsBehavior::resetDynamicPhysics()
 {
 	m_accel.zero();
@@ -614,6 +624,7 @@ UpdateSleepTime PhysicsBehavior::update()
 	Real															activeVelZ = 0;
 	Coord3D														bounceForce;
 	Bool															gotBounceForce = false;
+	Bool															uaLands = false;
 
 	DEBUG_ASSERTCRASH(!getFlag(IS_IN_UPDATE), ("impossible"));
 	setFlag(IS_IN_UPDATE, true);
@@ -632,7 +643,8 @@ UpdateSleepTime PhysicsBehavior::update()
 		Matrix3D mtx = *obj->getTransformMatrix();
 
 		applyGravitationalForces();
-		applyFrictionalForces();
+		if (!getFlag(UA_FLIES))	// UA build: nothing holds it in the air, so it comes down where UAJump said
+			applyFrictionalForces();
 
 		// integrate acceleration into velocity
 		m_vel.x += m_accel.x;
@@ -765,6 +777,8 @@ UpdateSleepTime PhysicsBehavior::update()
 
 			// this flag is ALWAYS cleared once we hit the ground.
 			setFlag(ALLOW_TO_FALL, false);
+			uaLands = getFlag(UA_FLIES);
+			setFlag(UA_FLIES, false);
 
 			// When a stunned object hits the ground the first time, change it's model state from stunned flailing to just stunned.
 			if (getFlag(IS_STUNNED))
@@ -780,7 +794,7 @@ UpdateSleepTime PhysicsBehavior::update()
 				obj->setDisabled(DISABLED_FREEFALL);
 				obj->setModelConditionState(MODELCONDITION_FREEFALL);
 			}
-			else if (getFlag(STICK_TO_GROUND) && !getFlag(ALLOW_TO_FALL))
+			else if (getFlag(STICK_TO_GROUND) && !getFlag(ALLOW_TO_FALL) && !getFlag(UA_FLIES))
 			{
 				mtx.Set_Z_Translation(groundZ);
 			}
@@ -844,7 +858,7 @@ UpdateSleepTime PhysicsBehavior::update()
 		//
 		Real netSpeed = -activeVelZ - d->m_minFallSpeedForDamage;
 
-		if (netSpeed > 0.0f && m_pui == nullptr)
+		if (netSpeed > 0.0f && m_pui == nullptr && !uaLands)
 		{
 			// only apply force if it's a pretty steep fall, so that things
 			// going down hills don't injure themselves (unless the hill is really steep)
@@ -872,6 +886,9 @@ UpdateSleepTime PhysicsBehavior::update()
 			}
 		}
 	}
+
+	if (uaLands)
+		UAJump_lands(obj, this, activeVelZ);
 
 	if (!airborneAtEnd)
 	{
@@ -1223,6 +1240,7 @@ void PhysicsBehavior::onCollide( Object *other, const Coord3D *loc, const Coord3
 			//In order to make things easier for the designers, we are going to transfer the name
 			//of the infantry to the vehicle... so the designer can control the vehicle with their scripts.
 			TheScriptEngine->transferObjectName( obj->getName(), other );
+			UACrew_taken(other, obj);
 
 			TheGameLogic->destroyObject( obj );
 		}

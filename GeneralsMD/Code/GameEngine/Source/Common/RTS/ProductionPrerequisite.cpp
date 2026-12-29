@@ -49,6 +49,7 @@
 #include "Common/ThingFactory.h"
 #include "Common/ThingTemplate.h"
 #include "GameLogic/Object.h"
+#include "GameLogic/UALevels.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/GameText.h"
 
@@ -157,7 +158,7 @@ Bool ProductionPrerequisite::isSatisfied(const Player *player) const
 	// gotta have all the prereq sciences.
 	for (i = 0; i < m_prereqSciences.size(); i++)
 	{
-		if (!player->hasScience(m_prereqSciences[i]))
+		if (!UALevels_on() && !player->hasScience(m_prereqSciences[i]))
 			return false;
 	}
 

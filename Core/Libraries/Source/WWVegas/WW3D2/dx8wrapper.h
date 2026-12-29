@@ -268,14 +268,14 @@ class DX8Wrapper
 
 	static void Draw_Sorting_IB_VB(
 		unsigned primitive_type,
-		unsigned short start_index,
+		unsigned start_index,
 		unsigned short polygon_count,
 		unsigned short min_vertex_index,
 		unsigned short vertex_count);
 
 	static void Draw(
 		unsigned primitive_type,
-		unsigned short start_index,
+		unsigned start_index,
 		unsigned short polygon_count,
 		unsigned short min_vertex_index=0,
 		unsigned short vertex_count=0);
@@ -379,17 +379,17 @@ public:
 
 	static void Draw_Triangles(
 		unsigned buffer_type,
-		unsigned short start_index,
+		unsigned start_index,
 		unsigned short polygon_count,
 		unsigned short min_vertex_index,
 		unsigned short vertex_count);
 	static void Draw_Triangles(
-		unsigned short start_index,
+		unsigned start_index,
 		unsigned short polygon_count,
 		unsigned short min_vertex_index,
 		unsigned short vertex_count);
 	static void Draw_Strip(
-		unsigned short start_index,
+		unsigned start_index,
 		unsigned short index_count,
 		unsigned short min_vertex_index,
 		unsigned short vertex_count);
@@ -511,6 +511,9 @@ public:
 	*/
 	static TextureClass *	Create_Render_Target (int width, int height, WW3DFormat format = WW3D_FORMAT_UNKNOWN);
 
+	// UA build: while something is drawn into a larger picture that is scaled down afterwards: its size, for cameras and flat drawing. 0 = the screen
+	static void	Set_Canvas(int width, int height) { CanvasWidth = width; CanvasHeight = height; }
+	static bool	Get_Canvas(int & width, int & height) { if (CanvasWidth > 0) { width = CanvasWidth; height = CanvasHeight; } return CanvasWidth > 0; }
 	static void					Set_Render_Target (IDirect3DSurface8 *render_target, bool use_default_depth_buffer = false);
 	static void					Set_Render_Target (IDirect3DSurface8* render_target, IDirect3DSurface8* dpeth_buffer);
 
@@ -569,6 +572,9 @@ public:
 	/// Returns the display format - added by TR for video playback - not part of W3D
 	static WW3DFormat	getBackBufferFormat();
 	static bool Reset_Device(bool reload_assets=true);
+	/// UA build: goes up when pictures made by the program, like written words, may have lost what was in them: whoever holds one draws it again
+	static unsigned UA_Drawn_Age() { return UADrawnAge; }
+	static void UA_Drawn_Lost(const char * why);
 
 	static const DX8Caps*	Get_Current_Caps() { WWASSERT(CurrentCaps); return CurrentCaps; }
 
@@ -648,6 +654,10 @@ protected:
 	static D3DMULTISAMPLE_TYPE Get_MSAA_Mode() { return MultiSampleAntiAliasing; }
 
 	static void	Set_Swap_Interval(int swap);
+	// UA build: waiting for the beat of the screen, can be set before the device is made
+	static bool	Can_Switch_VSync();
+	static void	Set_VSync(bool on);
+	static bool	Get_VSync();
 	static int	Get_Swap_Interval();
 	static void Set_Polygon_Mode(int mode);
 
@@ -674,6 +684,7 @@ protected:
 
 	static bool								IsInitted;
 	static bool								IsDeviceLost;
+	static unsigned						UADrawnAge;
 	static void *							Hwnd;
 	static unsigned						_MainThreadID;
 
@@ -681,6 +692,7 @@ protected:
 
 	static int								CurRenderDevice;
 	static int								ResolutionWidth;
+	static int									CanvasWidth, CanvasHeight;
 	static int								ResolutionHeight;
 	static int								BitDepth;
 	static int								TextureBitDepth;

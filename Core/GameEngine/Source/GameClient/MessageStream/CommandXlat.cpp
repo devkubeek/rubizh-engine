@@ -28,6 +28,9 @@
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#include "GameClient/UACamera.h"
+#include "GameClient/UASupplySign.h"
+
 #include "stdlib.h"				// VC++ wants this here, or gives compile error...
 
 #include "Common/AudioAffect.h"
@@ -52,6 +55,7 @@
 #include "Common/ThingTemplate.h"
 #include "Common/GameLOD.h"
 
+#include "GameClient/UAReplayBar.h"
 #include "GameClient/InGameUI.h"
 #include "GameClient/CommandXlat.h"
 #include "GameClient/DebugDisplay.h"
@@ -88,11 +92,14 @@
 #include "GameNetwork/UAPause.h"
 #include "GameClient/Keyboard.h"
 #include "GameClient/UAHud.h"
+#include "GameClient/UALang.h"
+#include "GameClient/UASelfTest.h"
 
 #include "GameNetwork/GameInfo.h"
 #if defined(SAGE_USE_GAMESPY)
 #include "GameNetwork/GameSpyOverlay.h"
 #include "GameNetwork/GameSpy/BuddyThread.h"
+#include "GameNetwork/UAReturn.h"
 #endif
 
 #include "WW3D2/ww3d.h"
@@ -958,6 +965,58 @@ void findCommandCenterOrMostExpensiveBuilding(Object* obj, void* vccl)
 	ccl->atLeastOne = true;
 }
 
+//-------------------------------------------------------------------------------------------------
+/** UA build: an order that waits for its target was clicked on a wrong one. The original game says nothing then, so the
+	* button looked broken. The order keeps waiting, the words stand under the pointer. */
+//-------------------------------------------------------------------------------------------------
+static const WideChar *uaWrongTarget( const CommandButton *command )
+{
+	switch( command->getCommandType() )
+	{
+		case GUICOMMANDMODE_HIJACK_VEHICLE:
+			return UA_T(L"\u0412\u0438\u0431\u0435\u0440\u0438 \u0432\u043e\u0440\u043e\u0436\u0443 \u043d\u0430\u0437\u0435\u043c\u043d\u0443 \u043c\u0430\u0448\u0438\u043d\u0443", L"Choose an enemy ground vehicle");
+		case GUICOMMANDMODE_CONVERT_TO_CARBOMB:
+			return UA_T(L"\u0412\u0438\u0431\u0435\u0440\u0438 \u043d\u0456\u0447\u0438\u044e \u0446\u0438\u0432\u0456\u043b\u044c\u043d\u0443 \u043c\u0430\u0448\u0438\u043d\u0443", L"Choose a neutral civilian vehicle");
+		case GUICOMMANDMODE_SABOTAGE_BUILDING:
+			return UA_T(L"\u0412\u0438\u0431\u0435\u0440\u0438 \u0432\u043e\u0440\u043e\u0436\u0443 \u0431\u0443\u0434\u0456\u0432\u043b\u044e", L"Choose an enemy building");
+		default:
+			break;
+	}
+	if( command->getSpecialPowerTemplate() )
+		switch( command->getSpecialPowerTemplate()->getSpecialPowerType() )
+		{
+			case SPECIAL_TIMED_CHARGES:
+			case SPECIAL_REMOTE_CHARGES:
+			case SPECIAL_TANKHUNTER_TNT_ATTACK:
+				return UA_T(L"\u0417\u0430\u0440\u044f\u0434 \u0441\u0442\u0430\u0432\u043b\u044f\u0442\u044c \u043d\u0430 \u0432\u043e\u0440\u043e\u0436\u0443 \u0442\u0435\u0445\u043d\u0456\u043a\u0443 \u0447\u0438 \u0431\u0443\u0434\u0456\u0432\u043b\u044e", L"A charge goes on an enemy vehicle or building");
+			case SPECIAL_BOOBY_TRAP:
+				return UA_T(L"\u041f\u0430\u0441\u0442\u043a\u0443 \u0441\u0442\u0430\u0432\u043b\u044f\u0442\u044c \u043d\u0430 \u0441\u0432\u043e\u044e \u0430\u0431\u043e \u043d\u0456\u0447\u0438\u044e \u0431\u0443\u0434\u0456\u0432\u043b\u044e", L"A trap goes on your own or a neutral building");
+			case SPECIAL_INFANTRY_CAPTURE_BUILDING:
+			case SPECIAL_BLACKLOTUS_CAPTURE_BUILDING:
+				return UA_T(L"\u0412\u0438\u0431\u0435\u0440\u0438 \u0432\u043e\u0440\u043e\u0436\u0443 \u0430\u0431\u043e \u043d\u0456\u0447\u0438\u044e \u0431\u0443\u0434\u0456\u0432\u043b\u044e", L"Choose an enemy or neutral building");
+			case SPECIAL_MISSILE_DEFENDER_LASER_GUIDED_MISSILES:
+			case SPECIAL_BLACKLOTUS_DISABLE_VEHICLE_HACK:
+				return UA_T(L"\u0412\u0438\u0431\u0435\u0440\u0438 \u0432\u043e\u0440\u043e\u0436\u0443 \u0442\u0435\u0445\u043d\u0456\u043a\u0443", L"Choose an enemy vehicle");
+			case SPECIAL_HACKER_DISABLE_BUILDING:
+				return UA_T(L"\u0412\u0438\u0431\u0435\u0440\u0438 \u0432\u043e\u0440\u043e\u0436\u0443 \u0431\u0443\u0434\u0456\u0432\u043b\u044e", L"Choose an enemy building");
+			case SPECIAL_BLACKLOTUS_STEAL_CASH_HACK:
+			case SPECIAL_CASH_HACK:
+				return UA_T(L"\u0412\u0438\u0431\u0435\u0440\u0438 \u0432\u043e\u0440\u043e\u0436\u0438\u0439 \u0441\u043a\u043b\u0430\u0434 \u043f\u043e\u0441\u0442\u0430\u0447\u0430\u043d\u043d\u044f", L"Choose an enemy supply centre");
+			case SPECIAL_DISGUISE_AS_VEHICLE:
+				return UA_T(L"\u0412\u0438\u0431\u0435\u0440\u0438 \u043d\u0430\u0437\u0435\u043c\u043d\u0443 \u0442\u0435\u0445\u043d\u0456\u043a\u0443", L"Choose a ground vehicle");
+			default:
+				break;
+		}
+	return UA_T(L"\u0422\u0443\u0442 \u043d\u0435 \u043c\u043e\u0436\u043d\u0430: \u0432\u0438\u0431\u0435\u0440\u0438 \u0456\u043d\u0448\u0443 \u0446\u0456\u043b\u044c", L"Not here: choose another target");
+}
+
+static void uaSayWrongTarget( const CommandButton *command, const Object *target )
+{
+	UAHud_refused( uaWrongTarget( command ) );
+	if( UASelfTest_on() )
+		fprintf( stderr, "[SELFTEST] wrong target for %s: %s\n", command->getName().str(), target ? target->getTemplate()->getName().str() : "nothing" );
+}
+
 static void viewCommandCenter()
 {
 	Player* localPlayer = rts::getObservedOrLocalPlayer();
@@ -968,7 +1027,7 @@ static void viewCommandCenter()
 	localPlayer->iterateObjects(findCommandCenterOrMostExpensiveBuilding, &ccl);
 
 	if (ccl.atLeastOne) {
-		TheTacticalView->userLookAt(&ccl.loc);
+		UACamera_go(&ccl.loc);
 	} else {
 		// @todo. Find their starting position and look at that instead?
 	}
@@ -1771,6 +1830,8 @@ GameMessage::Type CommandTranslator::handleGuiCommand( const CommandButton *comm
 			// null out the GUI command if we're actually doing something
 			if( type == DO_COMMAND )
 			{
+				if( UASelfTest_on() )
+					fprintf( stderr, "[SELFTEST] order %s at %s, message %d\n", command->getName().str(), obj ? obj->getTemplate()->getName().str() : "the ground", (int)msgType );
 				TheInGameUI->setGUICommand( nullptr );
 			}
 
@@ -1787,6 +1848,8 @@ GameMessage::Type CommandTranslator::handleGuiCommand( const CommandButton *comm
 		msgType = GameMessage::MSG_INVALID_GUICOMMAND_HINT;
 		GameMessage *hintMessage = TheMessageStream->appendMessage( msgType );
 		hintMessage->appendObjectIDArgument( objectID );
+		if( type == DO_COMMAND )
+			uaSayWrongTarget( command, obj );
 	}
 
 	return msgType;
@@ -2428,857 +2491,6 @@ GameMessage::Type CommandTranslator::evaluateContextCommand( Drawable *draw,
 		TheMessageStream->appendMessage( msgType );
 		return msgType;
 	}
-	else if( TheInGameUI->areSelectedObjectsControllable()
-			|| (command && command->getCommandType() == GUI_COMMAND_SPECIAL_POWER_FROM_SHORTCUT))
-	{
-		GameMessage *hintMessage;
-
-		if( TheInGameUI->isInWaypointMode() )
-		{
-			//Override any *other* commands with waypoint commands.
-			if( type == DO_COMMAND || type == EVALUATE_ONLY )
-			{
-				if( TheTerrainLogic )
-				{
-					msgType = issueMoveToLocationCommand( pos, draw, type );
-				}
-			}
-			else
-			{
-				msgType = GameMessage::MSG_ADD_WAYPOINT_HINT;
-				hintMessage = TheMessageStream->appendMessage( msgType );
-				hintMessage->appendLocationArgument( *pos );
-			}
-			return msgType;
-		}
-
-		CanAttackResult result;
-
-		if(command &&
-			(command->isContextCommand()
-				|| command->getCommandType() == GUI_COMMAND_SPECIAL_POWER
-				|| command->getCommandType() == GUI_COMMAND_SPECIAL_POWER_FROM_SHORTCUT))
-		{
-			if( obj && obj->isKindOf( KINDOF_SHRUBBERY ) && !BitIsSet( command->getOptions(), ALLOW_SHRUBBERY_TARGET ) )
-			{
-				//If our object is a shrubbery, and we don't allow targeting it... then null it out.
-				//Nulling out the draw and obj pointer will force the remainder of this code to evaluate
-				//a position interaction.
-				draw = nullptr;
-				obj = nullptr;
-			}
-
-			if( obj && obj->isKindOf( KINDOF_MINE ) && !BitIsSet( command->getOptions(), ALLOW_MINE_TARGET ) )
-			{
-				//If our object is a mine, and we don't allow targeting it... then null it out.
-				//Nulling out the draw and obj pointer will force the remainder of this code to evaluate
-				//a position interaction.
-				draw = nullptr;
-				obj = nullptr;
-			}
-
-			//Kris: September 27, 2002
-			//Added relationship tests to make sure we're not attempting a context-command on a restricted relationship.
-			//This case prevents rebels from using tranq darts on allies.
-			if( obj && BitIsSet( command->getOptions(), COMMAND_OPTION_NEED_OBJECT_TARGET ) )
-			{
-				Relationship relationship = ThePlayerList->getLocalPlayer()->getRelationship( obj->getTeam() );
-				switch( relationship )
-				{
-					case ALLIES:
-						if( !BitIsSet( command->getOptions(), NEED_TARGET_ALLY_OBJECT ) )
-						{
-							draw = nullptr;
-							obj = nullptr;
-						}
-						break;
-					case ENEMIES:
-						if( !BitIsSet( command->getOptions(), NEED_TARGET_ENEMY_OBJECT ) )
-						{
-							draw = nullptr;
-							obj = nullptr;
-						}
-						break;
-					case NEUTRAL:
-						if( !BitIsSet( command->getOptions(), NEED_TARGET_NEUTRAL_OBJECT ) )
-						{
-							draw = nullptr;
-							obj = nullptr;
-						}
-						break;
-				}
-			}
-
-			Bool currentlyValid = FALSE;
-			ObjectID objectID = obj ? obj->getID() : INVALID_ID;
-			switch( command->getCommandType() )
-			{
-				//Kris: June 06, 2002
-				//This is a GUI command button that triggers a mode. In any of these modes, only one specific action
-				//can occur. If the mouse isn't over a valid target, then the conditions aren't met and the code will
-				//cause an invalid version of the cursor to be shown -- and should the user click, the action won't take place.
-				case GUICOMMANDMODE_CONVERT_TO_CARBOMB:
-					currentlyValid = TheInGameUI->canSelectedObjectsDoAction( InGameUI::ACTIONTYPE_CONVERT_OBJECT_TO_CARBOMB, obj, InGameUI::SELECTION_ANY );
-					break;
-				case GUICOMMANDMODE_HIJACK_VEHICLE:
-					currentlyValid = TheInGameUI->canSelectedObjectsDoAction( InGameUI::ACTIONTYPE_HIJACK_VEHICLE, obj, InGameUI::SELECTION_ANY );
-					break;
-				case GUICOMMANDMODE_SABOTAGE_BUILDING:
-					currentlyValid = TheInGameUI->canSelectedObjectsDoAction( InGameUI::ACTIONTYPE_SABOTAGE_BUILDING, obj, InGameUI::SELECTION_ANY );
-					break;
-#ifdef ALLOW_SURRENDER
-				case GUICOMMANDMODE_PICK_UP_PRISONER:
-					currentlyValid = TheInGameUI->canSelectedObjectsDoAction( InGameUI::ACTIONTYPE_PICK_UP_PRISONER, obj, InGameUI::SELECTION_ANY );
-					break;
-#endif
-				case GUI_COMMAND_SPECIAL_POWER_FROM_SHORTCUT:
-				{
-					Object* unit = UAShortcut_findObject( command );
-					if( unit )
-						currentlyValid = TheInGameUI->canSelectedObjectsDoSpecialPower( command, obj, pos, InGameUI::SELECTION_ANY, command->getOptions(), unit );
-					else
-						currentlyValid = false;
-					break;
-				}
-				case GUI_COMMAND_SPECIAL_POWER:
-					currentlyValid = TheInGameUI->canSelectedObjectsDoSpecialPower( command, obj, pos, InGameUI::SELECTION_ANY, command->getOptions(), nullptr );
-					break;
-				case GUI_COMMAND_FIRE_WEAPON:
-					currentlyValid = TheInGameUI->canSelectedObjectsEffectivelyUseWeapon( command, obj, pos, InGameUI::SELECTION_ANY );
-					break;
-				case GUI_COMMAND_COMBATDROP:
-					currentlyValid = !obj ? TRUE : TheInGameUI->canSelectedObjectsDoAction( InGameUI::ACTIONTYPE_COMBATDROP_INTO, obj, InGameUI::SELECTION_ANY );
-					break;
-			}
-
-			if( currentlyValid )
-			{
-				if( type == DO_COMMAND || type == EVALUATE_ONLY )
-				{
-					switch( command->getCommandType() )
-					{
-						case GUICOMMANDMODE_CONVERT_TO_CARBOMB:
-						case GUICOMMANDMODE_HIJACK_VEHICLE:
-						case GUICOMMANDMODE_SABOTAGE_BUILDING:
-							msgType = createEnterMessage( draw, type );
-							break;
-#ifdef ALLOW_SURRENDER
-						case GUICOMMANDMODE_PICK_UP_PRISONER:
-							msgType = issueAttackCommand( draw, type, command->getCommandType() );
-							break;
-#endif
-						case GUI_COMMAND_SPECIAL_POWER_FROM_SHORTCUT:
-						{
-							Object* unit = UAShortcut_findObject( command );
-							if( unit )
-								msgType = issueSpecialPowerCommand( command, type, draw, pos, unit );
-							break;
-						}
-						case GUI_COMMAND_SPECIAL_POWER://lorenzen
-							msgType = issueSpecialPowerCommand( command, type, draw, pos, nullptr );
-							break;
-						case GUI_COMMAND_FIRE_WEAPON:
-							msgType = issueFireWeaponCommand( command, type, draw, pos );
-							break;
-						case GUI_COMMAND_COMBATDROP:
-							msgType = issueCombatDropCommand( command, type, draw, pos );
-							break;
-					}
-
-					// null out the GUI command if we're actually doing something
-					if( type == DO_COMMAND )
-					{
-						TheInGameUI->setGUICommand( nullptr );
-					}
-
-				}
-				else
-				{
-					msgType = GameMessage::MSG_VALID_GUICOMMAND_HINT;
-					hintMessage = TheMessageStream->appendMessage( msgType );
-					hintMessage->appendObjectIDArgument( objectID );
-				}
-			}
-			else	// not currently valid
-			{
-				msgType = GameMessage::MSG_INVALID_GUICOMMAND_HINT;
-				hintMessage = TheMessageStream->appendMessage( msgType );
-				hintMessage->appendObjectIDArgument( objectID );
-			}
-
-		}
-		else if( command && (command->getCommandType() == GUI_COMMAND_SPECIAL_POWER_CONSTRUCT
-						 || command->getCommandType() == GUI_COMMAND_SPECIAL_POWER_CONSTRUCT_FROM_SHORTCUT) )
-		{
-			//We're using the build placement interface to determine where to build our special power item.
-			//Because of that, we only care about DO_COMMAND. The context evaluation and hint feedback system
-			//is already taken care of. But what we need to do is trigger the special power to actually build
-			//the object and reset the timer.
-			if( type == DO_COMMAND )
-			{
-				switch( command->getCommandType() )
-				{
-					case GUI_COMMAND_SPECIAL_POWER_FROM_SHORTCUT:
-					{
-						Object* unit = UAShortcut_findObject( command );
-						if( unit )
-							msgType = issueSpecialPowerCommand( command, type, draw, pos, unit );
-						break;
-					}
-					case GUI_COMMAND_SPECIAL_POWER://lorenzen
-						msgType = issueSpecialPowerCommand( command, type, draw, pos, nullptr );
-						break;
-				}
-			}
-		}
-
-
-		// ********************************************************************************************
-		else if( TheInGameUI->canSelectedObjectsOverrideSpecialPowerDestination( pos, InGameUI::SELECTION_ANY, SPECIAL_INVALID ) )
-		{
-			if( type == DO_COMMAND || type == EVALUATE_ONLY )
-			{
-
-				// do the command
-				msgType = GameMessage::MSG_DO_SPECIAL_POWER_OVERRIDE_DESTINATION;
-				if( type == DO_COMMAND )
-				{
-					GameMessage *gameMsg = TheMessageStream->appendMessage( msgType );
-
-					gameMsg->appendLocationArgument( *pos );
-					gameMsg->appendIntegerArgument( SPECIAL_INVALID );
-					gameMsg->appendObjectIDArgument( INVALID_ID );	// no specific source
-
-				}
-
-			}
-			else
-			{
-
-				// generate a hint message
-				msgType = GameMessage::MSG_DO_SPECIAL_POWER_OVERRIDE_DESTINATION_HINT;
-				hintMessage = TheMessageStream->appendMessage( msgType );
-
-			}
-		}
-
-		// ********************************************************************************************
-		else if( draw && !TheInGameUI->isInForceAttackMode() &&
-						 TheInGameUI->canSelectedObjectsDoAction( InGameUI::ACTIONTYPE_RESUME_CONSTRUCTION, obj, InGameUI::SELECTION_ANY ) )
-		{
-
-			if( type == DO_COMMAND || type == EVALUATE_ONLY )
-			{
-
-				// do the command
-				msgType = GameMessage::MSG_RESUME_CONSTRUCTION;
-				if( type == DO_COMMAND )
-				{
-					GameMessage *resumeMsg = TheMessageStream->appendMessage( msgType );
-
-					resumeMsg->appendObjectIDArgument( obj->getID() );
-
-					pickAndPlayUnitVoiceResponse( TheInGameUI->getAllSelectedDrawables(), GameMessage::MSG_RESUME_CONSTRUCTION );
-
-				}
-
-			}
-			else
-			{
-
-				// generate a hint message
-				msgType = GameMessage::MSG_RESUME_CONSTRUCTION_HINT;
-				hintMessage = TheMessageStream->appendMessage( msgType );
-				hintMessage->appendObjectIDArgument( obj->getID() );
-
-			}
-
-		}
-		// ********************************************************************************************
-		else if( draw && !TheInGameUI->isInForceAttackMode() &&
-						 TheInGameUI->canSelectedObjectsDoAction( InGameUI::ACTIONTYPE_DOCK_AT,
-																											obj,
-																											InGameUI::SELECTION_ALL ) )
-		{
-
-			//
-			// The actual logic is simply to AIUpdate::dock with the target, the hint is the
-			// only part that needs to be more specific.
-			//
-			if( type == DO_COMMAND || type == EVALUATE_ONLY )
-			{
-
-				// Give the dock command
-				msgType = GameMessage::MSG_DOCK;
-				if( type == DO_COMMAND )
-				{
-					GameMessage *dockMsg = TheMessageStream->appendMessage( msgType );
-
-					dockMsg->appendObjectIDArgument( obj->getID() );
-
- 					// only make sounds if we really did the command messages
- 					pickAndPlayUnitVoiceResponse(TheInGameUI->getAllSelectedDrawables(), GameMessage::MSG_DOCK);
-				}
-
-			}
-			else
-			{
-
-				// make the hint
-				msgType = GameMessage::MSG_DOCK_HINT;
-				hintMessage = TheMessageStream->appendMessage( msgType );
-				hintMessage->appendObjectIDArgument( obj->getID() );
-
-			}
-
-		}
-		// ********************************************************************************************
-		else if( draw && !TheInGameUI->isInForceAttackMode() &&
-						 TheInGameUI->canSelectedObjectsDoAction( InGameUI::ACTIONTYPE_REPAIR_OBJECT, obj, InGameUI::SELECTION_ANY ) )
-		{
-
-			if( type == DO_COMMAND || type == EVALUATE_ONLY )
-			{
-
-				// do the command
-				msgType = GameMessage::MSG_DO_REPAIR;
-				if( type == DO_COMMAND )
-				{
-					GameMessage *healMsg = TheMessageStream->appendMessage( msgType );
-
-					healMsg->appendObjectIDArgument( obj->getID() );
-
-					pickAndPlayUnitVoiceResponse( TheInGameUI->getAllSelectedDrawables(), GameMessage::MSG_DO_REPAIR );
-
-				}
-
-			}
-			else
-			{
-
-				// generate a hint message
-				msgType = GameMessage::MSG_DO_REPAIR_HINT;
-				hintMessage = TheMessageStream->appendMessage( msgType );
-				hintMessage->appendObjectIDArgument( obj->getID() );
-
-			}
-
-		}
-		// ********************************************************************************************
-		else if( draw && !TheInGameUI->isInForceAttackMode() &&
-						TheInGameUI->canSelectedObjectsDoAction( InGameUI::ACTIONTYPE_GET_REPAIRED_AT, obj, InGameUI::SELECTION_ANY ) )
-		{
-
-			if( type == DO_COMMAND || type == EVALUATE_ONLY )
-			{
-
-				// do the command
-				msgType = GameMessage::MSG_GET_REPAIRED;
-				if( type == DO_COMMAND )
-				{
-					GameMessage *healMsg = TheMessageStream->appendMessage( msgType );
-
-					healMsg->appendObjectIDArgument( obj->getID() );
-
-
-					pickAndPlayUnitVoiceResponse( TheInGameUI->getAllSelectedDrawables(), GameMessage::MSG_GET_REPAIRED );
-
-
-				}
-
-			}
-			else
-			{
-
-				// generate a hint message
-				msgType = GameMessage::MSG_GET_REPAIRED_HINT;
-				hintMessage = TheMessageStream->appendMessage( msgType );
-				hintMessage->appendObjectIDArgument( obj->getID() );
-
-			}
-
-		}
-		// ********************************************************************************************
-		else if( draw && !TheInGameUI->isInForceAttackMode() &&
-						 TheInGameUI->canSelectedObjectsDoAction( InGameUI::ACTIONTYPE_GET_HEALED_AT, obj, InGameUI::SELECTION_ANY ) )
-		{
-
-			if( type == DO_COMMAND || type == EVALUATE_ONLY )
-			{
-
-				// do the command
-				msgType = GameMessage::MSG_GET_HEALED;
-				if( type == DO_COMMAND )
-				{
-					GameMessage *healMsg = TheMessageStream->appendMessage( msgType );
-
-					healMsg->appendObjectIDArgument( obj->getID() );
-
-					pickAndPlayUnitVoiceResponse( TheInGameUI->getAllSelectedDrawables(), GameMessage::MSG_GET_HEALED );
-
-				}
-
-			}
-			else
-			{
-
-				// generate hint message
-				msgType = GameMessage::MSG_GET_HEALED_HINT;
-				hintMessage = TheMessageStream->appendMessage( msgType);
-				hintMessage->appendObjectIDArgument( obj->getID() );
-
-			}
-
-		}
-		// ********************************************************************************************
-		else if( draw && draw->getObject() && !TheInGameUI->isInForceAttackMode() &&
-						 TheInGameUI->canSelectedObjectsDoAction( InGameUI::ACTIONTYPE_HIJACK_VEHICLE,
-																											draw->getObject(),
-																											InGameUI::SELECTION_ANY ) )
-		{
-
-			if( type == DO_COMMAND || type == EVALUATE_ONLY )
-			{
-
-				// Now, this just tricks the AI  into making the hijacker run towards the target vehicle
-        // I must add a test to keep him from actually entering an enemy vehicle (contained)... Lorenzen
-        msgType = createEnterMessage( draw, type );
-
-			}
-			else
-			{
-
-				msgType = GameMessage::MSG_HIJACK_HINT;
-				hintMessage = TheMessageStream->appendMessage( msgType );
-				hintMessage->appendObjectIDArgument( draw->getObject()->getID() );
-
-			}
-
-		}
-		// ********************************************************************************************
-		else if( draw && !TheInGameUI->isInForceAttackMode() &&
-						 TheInGameUI->canSelectedObjectsDoAction( InGameUI::ACTIONTYPE_CONVERT_OBJECT_TO_CARBOMB, obj, InGameUI::SELECTION_ANY ) )
-		{
-
-			if( type == DO_COMMAND || type == EVALUATE_ONLY )
-			{
-
-				// issue the command (convert to carbomb is nearly identical to enter)
-				msgType = createEnterMessage( draw, type );
-
-			}
-			else
-			{
-
-				msgType = GameMessage::MSG_CONVERT_TO_CARBOMB_HINT;
-				hintMessage = TheMessageStream->appendMessage( msgType );
-				hintMessage->appendObjectIDArgument( obj->getID() );
-
-			}
-		}
-#if RTS_ZEROHOUR
-		// ********************************************************************************************
-		else if( draw && draw->getObject() && !TheInGameUI->isInForceAttackMode() &&
-						 TheInGameUI->canSelectedObjectsDoAction( InGameUI::ACTIONTYPE_SABOTAGE_BUILDING,
-																											draw->getObject(),
-																											InGameUI::SELECTION_ANY ) )
-		{
-
-			if( type == DO_COMMAND || type == EVALUATE_ONLY )
-			{
-        msgType = createEnterMessage( draw, type );
-			}
-			else
-			{
-				msgType = GameMessage::MSG_SABOTAGE_HINT;
-				hintMessage = TheMessageStream->appendMessage( msgType );
-				hintMessage->appendObjectIDArgument( draw->getObject()->getID() );
-			}
-
-		}
-#endif
-		// ********************************************************************************************
-		else if( draw && !TheInGameUI->isInForceAttackMode() && canSelectionSalvage(obj) )
-		{
-			GameMessage *msg;
-
-			if( type == DO_COMMAND || type == EVALUATE_ONLY ) {
-				msgType = GameMessage::MSG_DO_SALVAGE;
-				if (type == DO_COMMAND) {
-					msg = TheMessageStream->appendMessage(msgType);
-					msg->appendLocationArgument(*obj->getPosition());
-					pickAndPlayUnitVoiceResponse(TheInGameUI->getAllSelectedDrawables(), msgType);
-				}
-
-			} else {
-				msgType = GameMessage::MSG_DO_SALVAGE_HINT;
-				msg = TheMessageStream->appendMessage(msgType);
-				msg->appendLocationArgument(*obj->getPosition());
-			}
-
-		}
-		// ********************************************************************************************
-		else if( draw && !TheInGameUI->isInForceAttackMode() &&
-						 TheInGameUI->canSelectedObjectsDoAction( InGameUI::ACTIONTYPE_ENTER_OBJECT, obj, InGameUI::SELECTION_ANY, true ) )
-		{
-
-			if( type == DO_COMMAND || type == EVALUATE_ONLY )
-			{
-
-				// issue the command
-				msgType = createEnterMessage( draw, type );
-
-			}
-			else
-			{
-
-				msgType = GameMessage::MSG_ENTER_HINT;
-				hintMessage = TheMessageStream->appendMessage( msgType );
-				hintMessage->appendObjectIDArgument( obj->getID() );
-			}
-
-		}
-		// ********************************************************************************************
-		else if( draw && (result = TheInGameUI->getCanSelectedObjectsAttack( InGameUI::ACTIONTYPE_ATTACK_OBJECT, obj, InGameUI::SELECTION_ANY, TheInGameUI->isInForceAttackMode() )) == ATTACKRESULT_POSSIBLE )
-		{
-
-			if( type == DO_COMMAND || type == EVALUATE_ONLY )
-			{
-
-				// issue the attack order
-				msgType = issueAttackCommand( draw, type );
-
-			}
-			else
-			{
-
-				// Generate an Attack hint
-				msgType = GameMessage::MSG_DO_ATTACK_OBJECT_HINT;
-				hintMessage = TheMessageStream->appendMessage( msgType );
-				hintMessage->appendObjectIDArgument( obj->getID() );
-
-			}
-
-		}
-		// ********************************************************************************************
-		else if( draw && result == ATTACKRESULT_POSSIBLE_AFTER_MOVING )
-		{
-			if( type == DO_COMMAND || type == EVALUATE_ONLY )
-			{
-
-				// issue the attack order
-				msgType = issueAttackCommand( draw, type );
-
-			}
-			else
-			{
-
-				// Generate an Attack hint
-				msgType = GameMessage::MSG_DO_ATTACK_OBJECT_AFTER_MOVING_HINT;
-				hintMessage = TheMessageStream->appendMessage( msgType );
-				hintMessage->appendObjectIDArgument( obj->getID() );
-
-			}
-
-		}
-		// ********************************************************************************************
-		else if( draw && TheInGameUI->canSelectedObjectsDoAction( InGameUI::ACTIONTYPE_CAPTURE_BUILDING, obj, InGameUI::SELECTION_ANY ) )
-		{
-
-			//@TODO: Kris
-			//PRELIMINARY CODE FOR HOOKING IN AUTO SPECIALS --- WILL BE REDONE!
-			Object *source = TheInGameUI->getFirstSelectedDrawable()->getObject();
-			const CommandSet *set = TheControlBar->findCommandSet( source->getCommandSetString() );
-			if( set )
-			{
-				for( Int i = 0; i < MAX_COMMANDS_PER_SET; i++ )
-				{
-					// get command button
-					const CommandButton *command = set->getCommandButton(i);
-					if( command && command->getCommandType() == GUI_COMMAND_SPECIAL_POWER )
-					{
-						SpecialPowerType spType = command->getSpecialPowerTemplate()->getSpecialPowerType();
-						if( type == DO_COMMAND || type == EVALUATE_ONLY )
-						{
-							if( spType == SPECIAL_BLACKLOTUS_CAPTURE_BUILDING ||
-									spType == SPECIAL_INFANTRY_CAPTURE_BUILDING )
-							{
-								//Issue the capture building command
-								msgType = issueSpecialPowerCommand( command, type, draw, pos, nullptr );
-								break;
-							}
-						}
-						else if( spType == SPECIAL_BLACKLOTUS_CAPTURE_BUILDING )
-						{
-							//Issue the black lotus hack hint for capturing a building.
-							msgType = GameMessage::MSG_HACK_HINT;
-							hintMessage = TheMessageStream->appendMessage( msgType );
-							hintMessage->appendObjectIDArgument( obj->getID() );
-						}
-						else if( spType == SPECIAL_INFANTRY_CAPTURE_BUILDING )
-						{
-							//Issue the infantry hint for capturing a building
-							msgType = GameMessage::MSG_CAPTUREBUILDING_HINT;
-							hintMessage = TheMessageStream->appendMessage( msgType );
-							hintMessage->appendObjectIDArgument( obj->getID() );
-						}
-					}
-				}
-			}
-		}
-		// ********************************************************************************************
-		else if( draw && TheInGameUI->canSelectedObjectsDoAction( InGameUI::ACTIONTYPE_DISABLE_VEHICLE_VIA_HACKING, obj, InGameUI::SELECTION_ANY ) )
-		{
-
-			if( type == DO_COMMAND || type == EVALUATE_ONLY )
-			{
-				//@TODO: Kris
-				//PRELIMINARY CODE FOR HOOKING IN AUTO SPECIALS --- WILL BE REDONE!
-				Object *source = TheInGameUI->getFirstSelectedDrawable()->getObject();
-				const CommandSet *set = TheControlBar->findCommandSet( source->getCommandSetString() );
-				if( set )
-				{
-					for( Int i = 0; i < MAX_COMMANDS_PER_SET; i++ )
-					{
-						// get command button
-						const CommandButton *command = set->getCommandButton(i);
-						if( command && command->getCommandType() == GUI_COMMAND_SPECIAL_POWER )
-						{
-							SpecialPowerType spType = command->getSpecialPowerTemplate()->getSpecialPowerType();
-							if( spType == SPECIAL_BLACKLOTUS_DISABLE_VEHICLE_HACK )
-							{
-								msgType = issueSpecialPowerCommand( command, type, draw, pos, nullptr );
-								break;
-							}
-						}
-					}
-				}
-			}
-			else
-			{
-				msgType = GameMessage::MSG_HACK_HINT;
-				hintMessage = TheMessageStream->appendMessage( msgType );
-				hintMessage->appendObjectIDArgument( obj->getID() );
-			}
-
-		}
-		// ********************************************************************************************
-		else if( draw && TheInGameUI->canSelectedObjectsDoAction( InGameUI::ACTIONTYPE_STEAL_CASH_VIA_HACKING, obj, InGameUI::SELECTION_ANY ) )
-		{
-
-			if( type == DO_COMMAND || type == EVALUATE_ONLY )
-			{
-				//@TODO: Kris
-				//PRELIMINARY CODE FOR HOOKING IN AUTO SPECIALS --- WILL BE REDONE!
-				Object *source = TheInGameUI->getFirstSelectedDrawable()->getObject();
-				const CommandSet *set = TheControlBar->findCommandSet( source->getCommandSetString() );
-				if( set )
-				{
-					for( Int i = 0; i < MAX_COMMANDS_PER_SET; i++ )
-					{
-						// get command button
-						const CommandButton *command = set->getCommandButton(i);
-						if( command && command->getCommandType() == GUI_COMMAND_SPECIAL_POWER )
-						{
-							SpecialPowerType spType = command->getSpecialPowerTemplate()->getSpecialPowerType();
-							if( spType == SPECIAL_BLACKLOTUS_STEAL_CASH_HACK )
-							{
-								msgType = issueSpecialPowerCommand( command, type, draw, pos, nullptr );
-								break;
-							}
-						}
-					}
-				}
-			}
-			else
-			{
-				msgType = GameMessage::MSG_HACK_HINT;
-				hintMessage = TheMessageStream->appendMessage( msgType );
-				hintMessage->appendObjectIDArgument( obj->getID() );
-			}
-
-		}
-		// ********************************************************************************************
-		else if( draw && TheInGameUI->canSelectedObjectsDoAction( InGameUI::ACTIONTYPE_DISABLE_BUILDING_VIA_HACKING, obj, InGameUI::SELECTION_ANY ) )
-		{
-
-			if( type == DO_COMMAND || type == EVALUATE_ONLY )
-			{
-				//@TODO: Kris
-				//PRELIMINARY CODE FOR HOOKING IN AUTO SPECIALS --- WILL BE REDONE!
-				Object *source = TheInGameUI->getFirstSelectedDrawable()->getObject();
-				const CommandSet *set = TheControlBar->findCommandSet( source->getCommandSetString() );
-				if( set )
-				{
-					for( Int i = 0; i < MAX_COMMANDS_PER_SET; i++ )
-					{
-						// get command button
-						const CommandButton *command = set->getCommandButton(i);
-						if( command && command->getCommandType() == GUI_COMMAND_SPECIAL_POWER )
-						{
-							SpecialPowerType spType = command->getSpecialPowerTemplate()->getSpecialPowerType();
-							if( spType == SPECIAL_HACKER_DISABLE_BUILDING )
-							{
-								msgType = issueSpecialPowerCommand( command, type, draw, pos, nullptr );
-								break;
-							}
-						}
-					}
-				}
-			}
-			else
-			{
-				msgType = GameMessage::MSG_HACK_HINT;
-				hintMessage = TheMessageStream->appendMessage( msgType );
-				hintMessage->appendObjectIDArgument( obj->getID() );
-			}
-		}
-#ifdef ALLOW_SURRENDER
-		// ********************************************************************************************
-		else if( draw && TheInGameUI->canSelectedObjectsDoAction( InGameUI::ACTIONTYPE_PICK_UP_PRISONER, obj, InGameUI::SELECTION_ANY ) )
-		{
-
-			if( type == DO_COMMAND || type == EVALUATE_ONLY )
-			{
-
-				// issue the command
-				msgType = issueAttackCommand( draw, type, GUICOMMANDMODE_PICK_UP_PRISONER );
-
-			}
-			else
-			{
-
-				msgType = GameMessage::MSG_PICK_UP_PRISONER_HINT;
-				hintMessage = TheMessageStream->appendMessage( msgType );
-				hintMessage->appendObjectIDArgument( obj->getID() );
-
-			}
-
-		}
-#endif
-		// ********************************************************************************************
-		else if ( !draw && TheInGameUI->canSelectedObjectsDoAction( InGameUI::ACTIONTYPE_SET_RALLY_POINT, nullptr, InGameUI::SELECTION_ALL, FALSE ))
-		{
-			msgType = GameMessage::MSG_SET_RALLY_POINT;
-
-			if (type == DO_COMMAND) {
-				const DrawableList *allSelectedDrawables = TheInGameUI->getAllSelectedDrawables();
-
-				for (DrawableList::const_iterator it = allSelectedDrawables->begin(); it != allSelectedDrawables->end(); ++it) {
-					Drawable *draw = (*it);
-					if (draw && draw->getObject()) {
-						GameMessage *newMsg = TheMessageStream->appendMessage(msgType);
-						newMsg->appendObjectIDArgument(draw->getObject()->getID());
-						newMsg->appendLocationArgument(*pos);
-					}
-				}
-			} else if (type == DO_HINT) {
-				msgType = GameMessage::MSG_SET_RALLY_POINT_HINT;
-				hintMessage = TheMessageStream->appendMessage(msgType);
-				hintMessage->appendLocationArgument(*pos);
-			}
-		}
-
-		// ********************************************************************************************
-		else if( draw && result == ATTACKRESULT_INVALID_SHOT )
-		{
-			msgType = GameMessage::MSG_IMPOSSIBLE_ATTACK_HINT;
-			hintMessage = TheMessageStream->appendMessage( msgType );
-			hintMessage->appendLocationArgument( *pos );
-		}
-
-		// ********************************************************************************************
-		else
-		{
-
-			//
-			// NOTE: If you change this command evaluation function in what it will do
-			// if there is nothing picked ... you might want to edit the logic of the
-			// selection translator in that you can only select objects if there is
-			// no "interesting" command to do with the picked drawable ... which is determined
-			// by what we return in this function by default
-			//
-
-			//Before we issue a move order or hint, check to see if we can even move there!
-			Bool validQuickPath = FALSE;
-			// Make sure to only to the check if the shroud is CLEARED.  If it is fogged or shrouded, SKIP THE CHECK.  jba [3/11/2003]
-			if( ThePartitionManager->getShroudStatusForPlayer( ThePlayerList->getLocalPlayer()->getPlayerIndex(), pos ) != CELLSHROUD_CLEAR )
-			{
-				//If it's in the shroud, pretend we can move there -- skip the check.
-				validQuickPath = TRUE;
-			}
-			else
-			{
-				//Can we path there?
-				const DrawableList *allSelectedDrawables = TheInGameUI->getAllSelectedDrawables();
-				for( DrawableList::const_iterator it = allSelectedDrawables->begin(); it != allSelectedDrawables->end(); ++it )
-				{
-					Object *obj = (*it) ? (*it)->getObject() : nullptr;
-					AIUpdateInterface *ai = obj ? obj->getAI() : nullptr;
-					if( ai )
-          {
-            if ( ai->isQuickPathAvailable( pos ) )
-					  {
-						  validQuickPath = TRUE;
-						  break;
-					  }
-            // Wait! there are some units that CAN moveTo positions that Quickpath will reject,
-            // namely, Colonel Burton and the CombatBike. Both have CLIFF locomotors.
-            // We must detect whether the position is valid for these, before just invalidating the cursor,
-            // out of hand.
-            if ( ai->hasLocomotorForSurface( LOCOMOTORSURFACE_CLIFF ) )
-            {
-              if ( TheTerrainLogic->isCliffCell( pos->x, pos->y ) )
-              {
-						    validQuickPath = TRUE;// yeah, not really quick, but you know...
-						    break;
-              }
-            }
-          }
-
-
-				}
-			}
-
-			if( type == DO_COMMAND || type == EVALUATE_ONLY )
-			{
-				// issue command
-				// Note: If draw is valid, then its one of ours and we don't have something more specific
-				// to do. Therefore, lets not issue a move command, and instead we'll return that there
-				// wasn't a command for us to perform.
-
-				if ( draw == nullptr )
-					msgType = issueMoveToLocationCommand( pos, drawableInWay, type );
-			}
-			else
-			{
-				if( !validQuickPath )
-				{
-					msgType = GameMessage::MSG_DO_INVALID_HINT;
-				}
-				else if( TheInGameUI->isInWaypointMode() )
-				{
-					//Waypoint mode
-					msgType = GameMessage::MSG_ADD_WAYPOINT_HINT;
-				}
-				else if( TheInGameUI->isInAttackMoveToMode() )
-				{
-					//THIS CODE WILL NEVER EVER GET CALLED! -- it's a context command now (READ: rip code out)
-					//Attack move
-					msgType = GameMessage::MSG_DO_ATTACKMOVETO_HINT;
-				}
-				else
-				{
-					//Normal and forced move.
-					msgType = GameMessage::MSG_DO_MOVETO_HINT;
-				}
-				hintMessage = TheMessageStream->appendMessage( msgType );
-				hintMessage->appendLocationArgument( *pos );
-
-			}
-
-		}
-	}
 
 	const Bool canPerformActions = TheInGameUI->areSelectedObjectsControllable() ||
 		( command && command->getCommandType() == GUI_COMMAND_SPECIAL_POWER_FROM_SHORTCUT );
@@ -3315,6 +2527,14 @@ GameMessage::Type CommandTranslator::evaluateContextCommand( Drawable *draw,
 					 TheInGameUI->canSelectedObjectsDoAction( InGameUI::ACTIONTYPE_RESUME_CONSTRUCTION, obj, InGameUI::SELECTION_ANY ) )
 	{
 		return handleResumeConstructionCommand( obj, type );
+	}
+	else if( draw && UASupplySign_refuses( obj ) )		// UA build: no drive to a dock where nothing can be had
+	{
+		if( type == DO_COMMAND )
+			UASupplySign_refuse( obj );
+		else if( type == DO_HINT )
+			TheMessageStream->appendMessage( GameMessage::MSG_DO_INVALID_HINT );
+		return GameMessage::MSG_DO_INVALID_HINT;
 	}
 	else if( draw && !TheInGameUI->isInForceAttackMode() &&
 					 TheInGameUI->canSelectedObjectsDoAction( InGameUI::ACTIONTYPE_DOCK_AT,
@@ -3499,7 +2719,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 						TheInGameUI->selectDrawable( temp );
 
 						// center on the unit
-						TheTacticalView->userLookAt(temp->getPosition());
+						UACamera_go(temp->getPosition());
 						break;
 					}
 				}
@@ -3559,7 +2779,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 						TheInGameUI->selectDrawable( newDrawable );
 
 						// center on the unit
-						TheTacticalView->userLookAt(newDrawable->getPosition());
+						UACamera_go(newDrawable->getPosition());
 					}
 				}
 			}
@@ -3604,7 +2824,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 						TheInGameUI->selectDrawable( temp );
 
 						// center on the unit
-						TheTacticalView->userLookAt(temp->getPosition());
+						UACamera_go(temp->getPosition());
 						break;
 					}
 				}
@@ -3674,7 +2894,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 						TheInGameUI->selectDrawable( newDrawable );
 
 						// center on the unit
-						TheTacticalView->userLookAt(newDrawable->getPosition());
+						UACamera_go(newDrawable->getPosition());
 					}
 				}
 			}
@@ -3726,7 +2946,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 						TheAudio->addAudioEvent( &soundEvent );
 
 						// center on the unit
-						TheTacticalView->userLookAt(temp->getPosition());
+						UACamera_go(temp->getPosition());
 						break;
 					}
 				}
@@ -3786,7 +3006,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 						TheInGameUI->selectDrawable( newDrawable );
 
 						// center on the unit
-						TheTacticalView->userLookAt(newDrawable->getPosition());
+						UACamera_go(newDrawable->getPosition());
 					}
 				}
 			}
@@ -3831,7 +3051,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 						TheInGameUI->selectDrawable( temp );
 
 						// center on the unit
-						TheTacticalView->userLookAt(temp->getPosition());
+						UACamera_go(temp->getPosition());
 						break;
 					}
 				}
@@ -3902,7 +3122,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 						TheInGameUI->selectDrawable( newDrawable );
 
 						// center on the unit
-						TheTacticalView->userLookAt(newDrawable->getPosition());
+						UACamera_go(newDrawable->getPosition());
 					}
 				}
 			}
@@ -3955,7 +3175,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 			TheInGameUI->selectDrawable( heroDraw );
 
 			// center on the unit
-			TheTacticalView->userLookAt(heroDraw->getPosition());
+			UACamera_go(heroDraw->getPosition());
 
 			disp = DESTROY_MESSAGE;
 			break;
@@ -3974,7 +3194,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 
 			if( TheRadar->getLastEventLoc( &lastEvent ) )
 			{
-				TheTacticalView->userLookAt( &lastEvent );
+				UACamera_go( &lastEvent );
 			}
 
 			disp = DESTROY_MESSAGE;
@@ -4148,6 +3368,11 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 				{
 					ToggleInGameChat();
 					SetInGameChatType( INGAME_CHAT_ALLIES );
+				}
+				else if (localPlayer && UAHud_on())	// UA build: Enter opens the chat for one who only watches too
+				{
+					ToggleInGameChat();
+					SetInGameChatType( INGAME_CHAT_EVERYONE );
 				}
 			}
 			disp = DESTROY_MESSAGE;
@@ -4410,7 +3635,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
         //--------------------------------------------------------------------------------------
 		case GameMessage::MSG_META_TOGGLE_FAST_FORWARD_REPLAY:
 		{
-			if( TheGlobalData )
+			if( TheGlobalData && !(UAReplay_on() && UAHud_on()) )	// UA build: the bar of a replay has speeds of its own
 			{
 #if !defined(_ALLOW_DEBUG_CHEATS_IN_RELEASE)//may be defined in GameCommon.h
 				if (TheGameLogic->isInReplayGame())
@@ -4431,13 +3656,13 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 		case GameMessage::MSG_META_TOGGLE_PAUSE:
 		case GameMessage::MSG_META_TOGGLE_PAUSE_ALT:
 		{
-			if (!TheGameLogic->isInMultiplayerGame())
+			if (!TheGameLogic->isInMultiplayerGame() || UAReturn_isAlone())
 			{
 				// UA build: 3 s countdown and a banner, like the network pause
 				UAPause_localToggle();
 				disp = DESTROY_MESSAGE;
 			}
-			else if (TheNetwork != nullptr && msg->getType() == GameMessage::MSG_META_TOGGLE_PAUSE_ALT
+			else if ((TheNetwork != nullptr || UAReturn_live()) && msg->getType() == GameMessage::MSG_META_TOGGLE_PAUSE_ALT
 				&& ThePlayerList->getLocalPlayer() && ThePlayerList->getLocalPlayer()->isPlayerActive())
 			{
 				UAPause_toggleRequest();   // UA build: Dota-style pause for every player of a network game
@@ -4926,11 +4151,15 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 						draw = nullptr;
 					}
 
+					GameMessage::Type given;
 					if (TheInGameUI->isInForceAttackMode()) {
-						evaluateForceAttack( draw, &pos, DO_COMMAND );
+						given = evaluateForceAttack( draw, &pos, DO_COMMAND );
 					} else {
-						evaluateContextCommand( draw, &pos, DO_COMMAND );
+						given = evaluateContextCommand( draw, &pos, DO_COMMAND );
 					}
+					// UA build: the place is worked out already, now the picture may float towards it
+					if (!command && given != GameMessage::MSG_INVALID && given < GameMessage::MSG_COUNT)
+						UACamera_lean( msg->getArgument( 0 )->pixelRegion.lo );
 
 					disp = DESTROY_MESSAGE;
 					TheInGameUI->clearAttackMoveToMode();
@@ -5014,11 +4243,15 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 					draw = nullptr;
 				}
 
+				GameMessage::Type given;
 				if (TheInGameUI->isInForceAttackMode()) {
-					evaluateForceAttack( draw, &pos, DO_COMMAND );
+					given = evaluateForceAttack( draw, &pos, DO_COMMAND );
 				} else {
-					evaluateContextCommand( draw, &pos, DO_COMMAND );
+					given = evaluateContextCommand( draw, &pos, DO_COMMAND );
 				}
+				// UA build: the place is worked out already, now the picture may float towards it
+				if (!command && given != GameMessage::MSG_INVALID && given < GameMessage::MSG_COUNT)
+					UACamera_lean( msg->getArgument( 0 )->pixelRegion.lo );
 
 				disp = DESTROY_MESSAGE;
 				TheInGameUI->clearAttackMoveToMode();

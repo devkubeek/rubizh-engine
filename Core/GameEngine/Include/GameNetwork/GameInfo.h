@@ -199,6 +199,11 @@ public:
 	inline Int getUseStats() const;		///< Does this game count towards gamespy stats?
 	inline void setUseStats( Int useStats );
 
+  Bool getSight() const { return m_sight; }		///< UA build: woods and hills close the view (UASight.h)
+  void setSight( Bool on ) { m_sight = on; }
+	UnsignedInt getBattleFiles() const { return m_battleFiles; }	///< UA build: the files of the match the host has (UABattleFiles.h), 0 = not said
+	void setBattleFiles( UnsignedInt id ) { m_battleFiles = id; }
+
   inline UnsignedShort getSuperweaponRestriction() const; ///< Get any optional limits on superweapons
   void setSuperweaponRestriction( UnsignedShort restriction ); ///< Set the optional limits on superweapons
   inline const Money & getStartingCash() const;
@@ -259,6 +264,8 @@ protected:
 	Int m_useStats;
   Money         m_startingCash;
   UnsignedShort m_superweaponRestriction;
+  Bool m_sight;
+	UnsignedInt m_battleFiles;
   Bool m_oldFactionsOnly; // Only USA, China, GLA -- not USA Air Force General, GLA Toxic General, et al
 };
 

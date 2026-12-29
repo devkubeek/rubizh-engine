@@ -92,7 +92,8 @@ public:
 
 	void					Anim_Update(		const Matrix3D &		root,
 													HAnimClass *			motion,
-													float						frame);
+													float						frame,
+													bool						ua_played = false);	///< UA build: true = this goes into the picture, see UA_Flow
 	void					Anim_Update_Without_Interpolation(const Matrix3D & root,HRawAnimClass * motion,float frame);
 
 	void					Blend_Update(		const Matrix3D &		root,
@@ -107,6 +108,7 @@ public:
 
 	WWINLINE const Matrix3D	&	Get_Transform(int pivot) const;
 	WWINLINE bool					Get_Visibility(int pivot) const;
+	Matrix3D				UA_Rest(int pivot) const;		// UA build: where this pivot is without an animation, seen from the root
 
 	WWINLINE const Matrix3D &	Get_Root_Transform() const;
 
@@ -117,6 +119,24 @@ public:
 	bool					Is_Bone_Captured(int boneindex) const;
 	void					Control_Bone(int boneindex,const Matrix3D & relative_tm,bool world_space_translation = false);
 	void					Get_Bone_Control(int boneindex, Matrix3D & relative_tm) const;
+	void					UA_Hold_Alone(int boneindex) { Pivot[boneindex].UAAlone = true; }		// UA build: Control_Bone instead of the animation, not on top of it
+	/// UA build: from now on this tree remembers the pose it shows, so that a change of the animation can flow out of it
+	void					UA_Remember_Pose();
+	/// The next pictures lead from the pose shown last to the new animation within so many milliseconds; nothing happens when that pose is old (he was out of the picture).
+	/// steps: a man comes to rest, his feet are set down one after the other
+	/// turned: the whole man was turned round by half a turn in this moment, the pose shown last stays where it is
+	void					UA_Flow(unsigned int milliseconds,bool steps,bool turned = false);
+	/// The upper body of a man does something else than his legs: arms, head and weapon of this animation, share 0 = not at all, 1 = only it. The weapon keeps its place at the chest.
+	void					UA_Layer(HAnimClass * motion,float frame,float share);
+	/// His feet stand on the ground: upright = his place without any lean (null = he does not stand), slope = how much the ground rises for one unit to x and y
+	void					UA_Ground(const Matrix3D * upright,const Vector2 & slope);
+	/// This pose instead of the animation (turn and shift of a pivot as an animation gives them), until UA_Give_None; a flow leads into it and out of it
+	void					UA_Give(int boneindex,const Quaternion & turn,const Vector3 & shift);
+	void					UA_Give_None() { UAGives = false; }
+	/// All bones and what hangs on them so many times larger, from the root. It comes last, after every movement: the root itself keeps its length 1
+	void					UA_Set_Size(float size) { UASize = size; }
+	float					UA_Get_Size() const { return UASize; }
+	bool					UA_Is_Alone(int boneindex) const { return Pivot[boneindex].UAAlone && Pivot[boneindex].Is_Captured(); }
 
 
 
@@ -158,6 +178,44 @@ private:
 	int					NumPivots;
 	PivotClass *		Pivot;
 	float					ScaleFactor;
+
+	struct UAPose			// turn and shift of a pivot as the animation gives them, before the base pose
+	{
+		Quaternion			q;
+		Vector3				t;
+	};
+	UAPose *				UAShown = nullptr;		///< per pivot: shown in the last picture
+	UAPose *				UAFrom = nullptr;		///< per pivot: where the flow began
+	UAPose *				UAGiven = nullptr;		///< per pivot, see UA_Give
+	bool						UAGives = false;
+	float						UASize = 1.0f;
+	void						UA_Enlarge(const Matrix3D & root);
+	unsigned int			UAShownAt = 0;
+	unsigned int			UAFlowStart = 0;
+	unsigned int			UAFlowLength = 0;
+
+	/// The feet of a man stand elsewhere in the new animation: he lifts them there one after the other, they don't slide
+	struct UALeg
+	{
+		int					pivot[3] = { 0, 0, 0 };	///< thigh, shin, foot
+		float					lift = 0.0f;			///< most turn of the thigh in this flow, radians
+	};
+	UALeg						UALegs[2];
+	bool						UAStepsDue = false;
+	void						UA_Plan_Steps(HAnimClass * motion,float frame);
+	Vector3					UA_Foot(int leg,HAnimClass * motion,float frame) const;
+
+	float *					UAUpper = nullptr;		///< per pivot: how much of a layer it takes
+	int						UAChest = 0, UAWeapon = 0;
+	HAnimClass *			UALayerAnim = nullptr;
+	float						UALayerFrame = 0.0f;
+	float						UALayerShare = 0.0f;
+	Matrix3D				UAUpright;
+	Vector2					UASlope;
+	bool						UAGrounded = false;
+	bool						UASettles = false;		///< this flow brings him to rest
+	void						UA_Come_Down(const Matrix3D & root);
+	void						UA_Bend_Legs();
 
 	void					Free();
 	bool					read_pivots(ChunkLoadClass & cload,bool pre30);

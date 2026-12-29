@@ -33,6 +33,7 @@
 #include "Common/SubsystemInterface.h"
 #include "Common/GameMemory.h"
 #include "Common/AsciiString.h"
+#include <vector>
 
 //-------------------------------------------------------------------------------------------------
 // Note that NameKeyType isn't a "real" enum, but an enum type used to enforce the
@@ -124,6 +125,7 @@ private:
 
 	void freeSockets();
 
+	std::vector<const Bucket *> m_uaByKey;				///< UA build: the bucket of every key; looking through all sockets for a name took a tenth of a millisecond and more
 	Bucket*				m_sockets[SOCKET_COUNT];			///< Catalog of all Buckets already generated
 	UnsignedInt		m_nextID;											///< Next available ID
 

@@ -45,6 +45,7 @@
 #include "Common/Xfer.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/GameText.h"
+#include "GameClient/UASound.h"
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/Locomotor.h"
@@ -533,6 +534,7 @@ StateReturnType DozerActionDoActionState::update()
 				Real percentProgressThisFrame = WWMath::Div_Safe(100.0f, (Real)framesToBuild, 1.0f);
 				goalObject->setConstructionPercent( goalObject->getConstructionPercent() +
 																						percentProgressThisFrame );
+				UASound_built( goalObject, goalObject->getConstructionPercent() - percentProgressThisFrame, goalObject->getConstructionPercent() );	// UA build
 
 				//
 				// every time we construct a piece of the goal object, the goal object gets a little

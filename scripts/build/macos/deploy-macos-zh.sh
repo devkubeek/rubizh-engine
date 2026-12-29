@@ -187,7 +187,11 @@ fi
 # GeneralsX @bugfix BenderAI 24/03/2026 Guard Fontconfig conf.d copy so missing directory does not abort deploy under set -e.
 echo "  Deploying Fontconfig config & fonts..."
 mkdir -p "${RUNTIME_DIR}/fonts"
-if [[ -d "${PROJECT_ROOT}/assets/fonts" ]]; then
+# UA build: RUBIZH has only letters of its own (Data/Fonts of the mod). The classic game needs these: UA_CLASSIC_FONTS=1
+if [[ "${UA_CLASSIC_FONTS:-0}" != 1 ]]; then
+    echo "  + No bundled fonts (UA_CLASSIC_FONTS=1 adds them)"
+    rm -f "${RUNTIME_DIR}/fonts/"{arial,arialbold,couriernew,timesnewroman,fa-brands-400}.ttf "${RUNTIME_DIR}/fonts/"LICENSE.{liberation,fontawesome}
+elif [[ -d "${PROJECT_ROOT}/assets/fonts" ]]; then
     cp -v "${PROJECT_ROOT}/assets/fonts"/*.ttf "${RUNTIME_DIR}/fonts/"
     cp -v "${PROJECT_ROOT}/assets/fonts/LICENSE.liberation" "${RUNTIME_DIR}/fonts/"
     cp -v "${PROJECT_ROOT}/assets/fonts/LICENSE.fontawesome" "${RUNTIME_DIR}/fonts/"

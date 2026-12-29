@@ -35,6 +35,7 @@
 #include "Common/GameAudio.h"
 #include "SDL3Device/GameClient/SDL3Mouse.h"
 #include "SDL3Device/GameClient/SDL3Keyboard.h"
+#include "GameClient/UAFront.h"
 #include "GameClient/UASelfTest.h"
 #include "GameClient/Mouse.h"
 #include "GameClient/Keyboard.h"
@@ -424,6 +425,14 @@ void SDL3GameEngine::init(void)
 	fprintf(stderr, "INFO: SDL3GameEngine using pre-initialized window\n");
 
 	// Call parent init to initialize game subsystems
+	g_uaClipboardSet = []( const char *text ) { SDL_SetClipboardText(text); };
+	g_uaClipboardGet = []
+	{
+		char *text = SDL_GetClipboardText();
+		const AsciiString copy(text && strlen(text) < 64 ? text : "");		// only a code is wanted
+		SDL_free(text);
+		return copy;
+	};
 	GameEngine::init();
 }
 
@@ -614,6 +623,18 @@ void SDL3GameEngine::pollSDL3Events(void)
 			case SDL_EVENT_MOUSE_BUTTON_DOWN:
 			case SDL_EVENT_MOUSE_BUTTON_UP:
 			case SDL_EVENT_MOUSE_WHEEL:
+				// UA build: the side buttons go to the keyboard, the game knows only three buttons of a mouse
+				if (event.type != SDL_EVENT_MOUSE_MOTION && event.type != SDL_EVENT_MOUSE_WHEEL && (event.button.button == SDL_BUTTON_X1 || event.button.button == SDL_BUTTON_X2)) {
+					SDL_Event side;
+					SDL_zero(side);
+					side.type = event.button.down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+					side.key.down = event.button.down;
+					side.key.scancode = (SDL_Scancode)(event.button.button == SDL_BUTTON_X1 ? UA_SCANCODE_MOUSE4 : UA_SCANCODE_MOUSE5);
+					if (SDL3Keyboard* keyboard = dynamic_cast<SDL3Keyboard*>(TheKeyboard)) {
+						keyboard->addSDLEvent(&side);
+					}
+					break;
+				}
 				// Fighter19 pattern: direct addSDLEvent() call with raw SDL_Event
 				// GeneralsX @refactor felipebraz 16/02/2026 Simplified event routing
 				if (TheMouse) {
@@ -635,6 +656,7 @@ void SDL3GameEngine::pollSDL3Events(void)
 
 		updateTextInputState();
 	}
+	updateTextInputState();		// UA build: also when the press was the last event; the first letter after it was lost
 }
 
 // GeneralsX @bugfix felipebraz 01/04/2026 Enable SDL text input only while an entry gadget owns focus.
@@ -645,7 +667,7 @@ void SDL3GameEngine::updateTextInputState(void)
 	}
 
 	GameWindow* focusedWindow = TheWindowManager->winGetFocus();
-	const Bool wantsTextInput =
+	const Bool wantsTextInput = UAFront_writes() ||
 		focusedWindow != nullptr && BitIsSet(focusedWindow->winGetStyle(), GWS_ENTRY_FIELD);
 
 	if (wantsTextInput) {
@@ -673,6 +695,15 @@ void SDL3GameEngine::forwardTextInputEvent(const char* utf8Text)
 
 	// GeneralsX @bugfix felipebraz 01/04/2026 Use tracked text-input focus window to keep SDL text delivery stable.
 	GameWindow* targetWindow = m_TextInputFocusWindow;
+	if (UAFront_writes()) {		// UA build: the name of the player on the main screen
+		const size_t length = strlen(utf8Text);
+		for (size_t at = 0; at < length;) {
+			UnsignedInt sign = 0;
+			if (DecodeNextUtf8Codepoint(utf8Text, length, at, sign))
+				UAFront_text(sign);
+		}
+		return;
+	}
 	if (!targetWindow || !BitIsSet(targetWindow->winGetStyle(), GWS_ENTRY_FIELD)) {
 		return;
 	}

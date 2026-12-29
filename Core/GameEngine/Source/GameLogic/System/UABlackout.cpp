@@ -10,21 +10,22 @@
 #include "Common/SpecialPower.h"
 #include "Common/ThingTemplate.h"
 #include "GameClient/UAFeed.h"
+#include "GameClient/UALang.h"
 #include "GameClient/UAHud.h"
+#include "GameClient/UASound.h"
 #include "GameClient/UAWeather.h"
+#include "GameLogic/UACoalition.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/ScriptEngine.h"
 #include "GameLogic/UABlackout.h"
+#include "GameLogic/UABase.h"
 
 namespace
 {
 	enum { SECONDS = 20, MISS_PERCENT = 50, BOT_HURT = 3 };
 	const UnsignedInt BOT_LOOK = 2 * LOGICFRAMES_PER_SECOND, BOT_RECENT = 3 * LOGICFRAMES_PER_SECOND;
-
-	// the bases of UA Rubizh 2 (mapgen/base_layout.py), the East one is the mirror of the West one
-	const Real MAP_SIDE = 4600.0f, BASE_Y = 2234.0f, BASE_RX = 975.0f, BASE_RY = 1008.0f;
 
 	UnsignedInt s_until[3] = {};
 	struct Fort { Coord3D pos; Int side; };
@@ -63,12 +64,19 @@ Bool UABlackout_isDark( Int side )
 	return side >= 1 && side <= 2 && TheGameLogic && TheGameLogic->getFrame() < s_until[side];
 }
 
+Int UABlackout_sinceSwitch( Int side )
+{
+	if (side < 1 || side > 2 || !TheGameLogic || s_until[side] == 0)
+		return 1000000;
+	const Int over = (Int)(TheGameLogic->getFrame() - s_until[side]);
+	return over < 0 ? over + SECONDS * LOGICFRAMES_PER_SECOND : over;
+}
+
 Int UABlackout_baseAt( const Coord3D *pos )
 {
-	const Bool west = pos->x < MAP_SIDE * 0.5f;
-	const Real x = (west ? pos->x : MAP_SIDE - pos->x) / BASE_RX, y = ((west ? pos->y : MAP_SIDE - pos->y) - BASE_Y) / BASE_RY;
-	if (x * x + y * y < 1.0f)
-		return west ? 1 : 2;
+	const Bool east = UABase::east(pos->x);
+	if (UABase::inside(pos->x, pos->y, east) || UABase::yard(pos->x, pos->y, east))
+		return east ? 2 : 1;
 	for (const Fort& f : s_forts)
 		if ((f.pos.x - pos->x) * (f.pos.x - pos->x) + (f.pos.y - pos->y) * (f.pos.y - pos->y) < FORT_REACH * FORT_REACH)
 			return f.side;
@@ -94,9 +102,9 @@ Int UABlackout_framesLeft( const Player *player )
 	return UABlackout_isDark(side) ? (Int)(s_until[side] - TheGameLogic->getFrame()) : 0;
 }
 
-void UABlackout_use( Player *player )
+void UABlackout_use( Player *player, Bool byDay )
 {
-	if (!player || UABlackout_state(player) != UABLACKOUT_READY)
+	if (!player || (!byDay && UABlackout_state(player) != UABLACKOUT_READY))
 		return;
 	const Int side = UAHud_side(player);
 	s_night[side] = UAWeather_night();
@@ -105,11 +113,18 @@ void UABlackout_use( Player *player )
 	const Int mine = UAHud_side(ThePlayerList->getLocalPlayer());
 	UnicodeString t;
 	if (mine == 0 || side == mine)
-		t.format(L"%ls: \u043d\u0456\u0447\u043d\u0435 \u043c\u0430\u0441\u043a\u0443\u0432\u0430\u043d\u043d\u044f, \u0431\u0430\u0437\u0430 \u0439 \u043e\u043a\u043e\u043f\u0438 \u0431\u0435\u0437 \u0441\u0432\u0456\u0442\u043b\u0430 %d \u0441", player->getPlayerDisplayName().str(), (Int)SECONDS);
+		t.format(UA_T(L"%ls: \u043d\u0456\u0447\u043d\u0435 \u043c\u0430\u0441\u043a\u0443\u0432\u0430\u043d\u043d\u044f, \u0431\u0430\u0437\u0430 \u0439 \u043e\u043a\u043e\u043f\u0438 \u0431\u0435\u0437 \u0441\u0432\u0456\u0442\u043b\u0430 %d \u0441", L"%ls: night blackout, base and trenches without light for %d s"), UACoalition_name(player).str(), (Int)SECONDS);
 	else
-		t = UnicodeString(L"\u0412\u043e\u0440\u043e\u0436\u0430 \u0431\u0430\u0437\u0430 \u0432\u0438\u043c\u043a\u043d\u0443\u043b\u0430 \u0441\u0432\u0456\u0442\u043b\u043e: \u043f\u043e\u043b\u043e\u0432\u0438\u043d\u0430 \u043f\u043e\u0441\u0442\u0440\u0456\u043b\u0456\u0432 \u043c\u0438\u043c\u043e");
+		t = UnicodeString(UA_T(L"\u0412\u043e\u0440\u043e\u0436\u0430 \u0431\u0430\u0437\u0430 \u0432\u0438\u043c\u043a\u043d\u0443\u043b\u0430 \u0441\u0432\u0456\u0442\u043b\u043e: \u043f\u043e\u043b\u043e\u0432\u0438\u043d\u0430 \u043f\u043e\u0441\u0442\u0440\u0456\u043b\u0456\u0432 \u043c\u0438\u043c\u043e", L"The enemy base has gone dark: half of the shots miss"));
 	UAFeed_say(mine == 0 ? UAFEED_NOTE : side == mine ? UAFEED_GOOD : UAFEED_BAD, TRUE, t);
+	UASound_ui("UA_Blackout");
 	UAFeed_voice(mine == 0 || side == mine ? "UA_Rz_mask" : "UA_Rz_maskfoe");
+}
+
+Int UABlackout_hides( const Object *obj )
+{
+	const Int side = UAHud_sideOfObject(obj);
+	return UABlackout_isDark(side) && UABlackout_baseAt(obj->getPosition()) == side ? (Int)(s_until[side] - TheGameLogic->getFrame()) : 0;
 }
 
 Bool UABlackout_misses( const Object *shooter, const Object *victim, Real *scatter )

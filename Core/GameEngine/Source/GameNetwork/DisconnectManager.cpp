@@ -31,6 +31,7 @@
 #include "GameLogic/GameLogic.h"
 #include "GameNetwork/DisconnectManager.h"
 #include "GameNetwork/UAPause.h"
+#include "GameNetwork/UAReturn.h"
 #include "GameNetwork/NetworkInterface.h"
 #include "GameNetwork/networkutil.h"
 #include "GameNetwork/GameSpy/PingThread.h"
@@ -75,6 +76,8 @@ void DisconnectManager::init() {
 	m_disconnectState = DISCONNECTSTATETYPE_SCREENOFF;
 	m_currentPacketRouterIndex = 0;
 	m_timeOfDisconnectScreenOn = 0;
+	m_uaStandFrame = 0;
+	m_uaStandSince = timeGetTime();
 
 	Int i = 0;
 	for (; i < MAX_SLOTS; ++i) {
@@ -94,6 +97,8 @@ void DisconnectManager::init() {
 	m_pingsReceived = 0;
 }
 
+static const UnsignedInt UA_STANDS_MS = 3000;		// UA build: shorter breaks are only a slow line
+
 void DisconnectManager::update(ConnectionManager *conMgr) {
 	if (m_lastFrameTime == -1) {
 		m_lastFrameTime = timeGetTime();
@@ -102,10 +107,19 @@ void DisconnectManager::update(ConnectionManager *conMgr) {
 	// The game logic stalls on the frame we are currently waiting for commands on,
 	// so we have to check for the current logic frame being one higher than
 	// the last one we had the commands ready for.
-	if (UAPause_isActive()) {
+	// UA build: since when the battle stands without a pause having been reached: somebody does not answer
+	if (TheGameLogic->getFrame() != m_uaStandFrame || UAPause_isResting()) {
+		m_uaStandFrame = TheGameLogic->getFrame();
+		m_uaStandSince = timeGetTime();
+		UAPause_waitOver(FALSE);
+	}
+	const Bool stands = !UAPause_isResting() && timeGetTime() - m_uaStandSince > UA_STANDS_MS;
+	if (UAPause_isResting() || (stands && UAPause_waits(m_uaStandSince))) {
 		// UA build: everybody waits on purpose; keep the "waiting for players" screen and the timeouts away.
 		m_lastFrameTime = timeGetTime();
 		resetPlayerTimeouts(conMgr);
+		if (stands)
+			sendKeepAlive(conMgr);
 	} else if (TheGameLogic->getFrame() == m_lastFrame) {
 		time_t curTime = timeGetTime();
 		if ((curTime - m_lastFrameTime) > TheGlobalData->m_networkDisconnectTime) {
@@ -585,6 +599,7 @@ void DisconnectManager::disconnectPlayer(Int slot, ConnectionManager *conMgr) {
 		}
 	}
 
+	UAPause_waitOver(TRUE);
 	Int transSlot = translatedSlotPosition(slot, conMgr->getLocalPlayerID());
 
 	if (transSlot != -1) {
@@ -756,6 +771,8 @@ Bool DisconnectManager::isPlayerVotedOut(Int slot, ConnectionManager *conMgr) {
 		return FALSE;
 	}
 	Int transSlot = untranslatedSlotPosition(slot, conMgr->getLocalPlayerID());
+	if (UAReturn_restarted(transSlot))		// UA build: his game was started anew and has said so to everybody
+		return TRUE;
 	Int numVotes = countVotesForPlayer(transSlot);
 	if (numVotes >= (conMgr->getNumPlayers() - 1)) {
 		return TRUE;

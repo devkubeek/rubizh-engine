@@ -104,6 +104,8 @@ PointGroupClass::PointGroupClass() :
 	PointOrientation(nullptr),
 	PointFrame(nullptr),
 	PointCount(0),
+	SunShares(nullptr),
+	ToSun(0.0f, 0.0f, 1.0f),
 	TextureUVRects(nullptr),
 	FrameRowColumnCountLog2(0),
 	Texture(nullptr),
@@ -213,6 +215,12 @@ void PointGroupClass::Set_Arrays(
 void PointGroupClass::Set_Texture_UV_Rects(const RectClass* rects)
 {
 	TextureUVRects = rects;
+}
+
+void PointGroupClass::Set_Sunny_Side(const float* shares, const Vector3& to_sun)
+{
+	SunShares = shares;
+	ToSun = to_sun;
 }
 
 // WARNING: This size is ignored if a size array is present.
@@ -534,6 +542,31 @@ void PointGroupClass::Render(RenderInfoClass &rinfo)
 			{
 				VertexUV[vert].Set(rect.Left + VertexUV[vert].X * rect.Width(),
 				                   rect.Top + VertexUV[vert].Y * rect.Height());
+			}
+		}
+	}
+
+	// UA build: a puff of smoke is a ball, not a disc. Its corners towards the sun are lighter and warmer, those away from it darker and
+	// colder; the middle keeps its colour. The colours of the corners are sent anyway, so this costs nothing on the graphics card.
+	if (SunShares && current_diffuse && Billboard && PointMode == QUADS)
+	{
+		const Vector4 sun = view * Vector4(ToSun.X, ToSun.Y, ToSun.Z, 0.0f);
+		const float up = sun.Y + 0.35f, length = WWMath::Sqrt(sun.X * sun.X + up * up) + 0.001f;	// the sky lights from above
+		for (int point = 0; point < PointCount; ++point)
+		{
+			const float share = SunShares[point];
+			if (share <= 0.0f)
+				continue;
+			const float size = current_size ? current_size[point] : DefaultPointSize;
+			const float scale = share / (length * (size * 0.7071f + 0.001f));
+			for (int corner = 0; corner < 4; ++corner)
+			{
+				const Vector3 &at = VertexLoc[point * 4 + corner];
+				const float side = ((at.X - current_loc[point].X) * sun.X + (at.Y - current_loc[point].Y) * up) * scale;
+				Vector4 &colour = VertexDiffuse[point * 4 + corner];
+				colour.X *= 1.0f + side;
+				colour.Y *= 1.0f + side * 0.88f;
+				colour.Z *= 1.0f + side * 0.66f;
 			}
 		}
 	}

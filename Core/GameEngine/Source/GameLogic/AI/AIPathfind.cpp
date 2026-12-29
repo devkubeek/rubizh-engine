@@ -27,6 +27,7 @@
 // Author: Michael S. Booth, October 2001
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#include "Common/UASpike.h"
 #include "WWMath/wwmath.h"
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/Pathfinder/PathfindConstants.h"
@@ -53,6 +54,8 @@
 #include "GameLogic/Weapon.h"
 #if RETAIL_COMPATIBLE_PATHFINDING
 #include "GameClient/InGameUI.h"
+#include "GameClient/UAHud.h"
+#include "GameLogic/UAPontoon.h"
 #include "GameClient/GameText.h"
 #include "Common/GameAudio.h"
 #include "Common/MiscAudio.h"
@@ -186,6 +189,7 @@ void Pathfinder::reset()
 	m_isTunneling = false;
 
 	m_moveAlliesDepth = 0;
+	m_uaSide = 0;
 #if !RETAIL_COMPATIBLE_PATHFINDING
 	std::fill(m_moveAlliesObjects, m_moveAlliesObjects + ARRAY_SIZE(m_moveAlliesObjects), INVALID_ID);
 #endif
@@ -314,6 +318,49 @@ PathfindLayerEnum Pathfinder::addBridge(Bridge *theBridge)
 	}
 	DEBUG_CRASH(("Ran out of bridge layers."));
 	return LAYER_GROUND;
+}
+
+/// UA build: the same after the map is ready
+PathfindLayerEnum Pathfinder::uaAddPontoon(Bridge *deck)
+{
+	if (!m_isMapReady)
+		return LAYER_GROUND;
+	Int layer = LAYER_GROUND + 1;
+	while (layer < LAYER_WALL && !m_layers[layer].isUnused())		// the last one is for walls
+		++layer;
+	if (layer >= LAYER_WALL || !m_layers[layer].init(deck, (PathfindLayerEnum)layer))
+		return LAYER_GROUND;
+	m_layers[layer].uaSetPontoon();
+	m_layers[layer].allocateCells(&m_extent);
+	m_layers[layer].classifyCells();
+	m_zoneManager.markZonesDirty();
+	return (PathfindLayerEnum)layer;
+}
+
+/// on a pontoon the running search may use, or on the bank before it, where rocks often leave little room
+Bool Pathfinder::uaAtPontoon(PathfindLayerEnum layer, Int x, Int y)
+{
+	const Int BANK = 12;
+	if (layer != LAYER_GROUND)
+		return m_layers[layer].uaIsPontoon();
+	for (Int i = LAYER_GROUND + 1; i < LAYER_WALL; ++i)
+		if (m_layers[i].uaIsPontoon() && !m_layers[i].isDestroyed() && !m_layers[i].uaIsHidden(m_uaSide) && m_layers[i].uaIsNear(x, y, BANK))
+			return true;
+	return false;
+}
+
+void Pathfinder::uaDropPontoon(PathfindLayerEnum layer)
+{
+	if (layer <= LAYER_GROUND || !m_layers[layer].uaIsPontoon())
+		return;
+	m_layers[layer].setDestroyed(TRUE);		// lets go of the cells on the banks
+	m_layers[layer].reset();
+	m_zoneManager.markZonesDirty();
+}
+
+void Pathfinder::uaSearchFor(const Object *obj)
+{
+	m_uaSide = obj ? UAHud_side(obj->getControllingPlayer()) : 0;
 }
 
 /**
@@ -460,6 +507,10 @@ void Pathfinder::classifyObjectFootprint( Object *obj, Bool insert )
 		return;  // It is important to not abuse bridge towers.
 	}
 
+	if (UAPontoon_is(obj)) {
+		return;  // UA build: one drives over it, on a layer of its own
+	}
+
 	if (obj->getTemplate()->getFenceWidth() > 0.0f)
 	{
 		if (!obj->isKindOf(KINDOF_DEFENSIVE_WALL))
@@ -553,8 +604,11 @@ void Pathfinder::internal_classifyObjectFootprint( Object *obj, Bool insert )
 			m_zoneManager.markZonesDirty();
 			Real angle = obj->getOrientation();
 
-			Real halfsizeX = obj->getGeometryInfo().getMajorRadius();
-			Real halfsizeY = obj->getGeometryInfo().getMinorRadius();
+			// UA build: vehicles drive over the soft edges of a yard, only what is inside of them is a wall
+			const Real *soft = obj->getTemplate()->uaSoftEdge();
+			Real halfsizeX = obj->getGeometryInfo().getMajorRadius() - 0.5f * (soft[0] + soft[1]);
+			Real halfsizeY = obj->getGeometryInfo().getMinorRadius() - 0.5f * (soft[2] + soft[3]);
+			const Real softX = 0.5f * (soft[1] - soft[0]), softY = 0.5f * (soft[3] - soft[2]);
 
 			Real c = (Real)Cos(angle);
 			Real s = (Real)Sin(angle);
@@ -568,8 +622,8 @@ void Pathfinder::internal_classifyObjectFootprint( Object *obj, Bool insert )
 			Int numStepsX = REAL_TO_INT_CEIL(2.0f * halfsizeX / STEP_SIZE);
 			Int numStepsY = REAL_TO_INT_CEIL(2.0f * halfsizeY / STEP_SIZE);
 
-			Real tl_x = pos->x - halfsizeX*c - halfsizeY*s;
-			Real tl_y = pos->y + halfsizeY*c - halfsizeX*s;
+			Real tl_x = pos->x - halfsizeX*c - halfsizeY*s + softX*c - softY*s;
+			Real tl_y = pos->y + halfsizeY*c - halfsizeX*s + softX*s + softY*c;
 
 			for (Int iy = 0; iy < numStepsY; ++iy, tl_x += ydx, tl_y += ydy)
 			{
@@ -2175,9 +2229,11 @@ void Pathfinder::processPathfindQueue()
 #endif
 
 	if (m_zoneManager.needToCalculateZones()) {
+		UASpike spike("ai: zones of the map", 3.0);
 		m_zoneManager.calculateZones(m_map, m_layers, m_extent);
 		return;
 	}
+	UASpike spike("ai: ways in the queue", 3.0);
 
 	// Get the current logical extent.
 	Region3D terrainExtent;
@@ -2200,7 +2256,15 @@ void Pathfinder::processPathfindQueue()
 		if (obj) {
 			AIUpdateInterface *ai = obj->getAIUpdateInterface();
 			if (ai) {
+				const Int before = m_cumulativeCellsAllocated;
+				const UASpike::Clock::time_point began = UASpike::Clock::now();
 				ai->doPathfind(this);
+				if (UASpike::on())
+				{
+					const double ms = std::chrono::duration<double, std::milli>(UASpike::Clock::now() - began).count();
+					if (ms > 5.0)
+						fprintf(stderr, "[SPIKE] ai: one way of %s, %d cells %.1f ms\n", obj->getTemplate()->getName().str(), m_cumulativeCellsAllocated - before, ms);
+				}
 				pathsFound++;
 			}
 		}
@@ -2237,6 +2301,8 @@ void Pathfinder::checkChangeLayers(PathfindCell *parentCell)
 {
 	if (parentCell->getConnectLayer() == LAYER_INVALID)
 		return;
+	if (parentCell->getConnectLayer() > LAYER_GROUND && m_layers[parentCell->getConnectLayer()].uaIsHidden(m_uaSide))
+		return;	// UA build: this side has not seen the pontoon
 
 	ICoord2D newCellCoord = { parentCell->getXIndex(), parentCell->getYIndex() };
 	PathfindCell *newCell = getCell(parentCell->getConnectLayer(), newCellCoord.x, newCellCoord.y );
@@ -2427,7 +2493,13 @@ Int Pathfinder::examineNeighboringCells(PathfindCell *parentCell, PathfindCell *
 		Coord3D fromPos;
 		fromPos.x = parentCell->getXIndex() * PATHFIND_CELL_SIZE_F ;
 		fromPos.y = parentCell->getYIndex() * PATHFIND_CELL_SIZE_F ;
-		fromPos.z = TheTerrainLogic->getGroundHeight(fromPos.x , fromPos.y);
+		fromPos.z = 0.0f;
+		Bool heightKnown = false;	// needed only for cliffs and for what can only go downhill
+		auto needHeight = [&]() {
+			if (!heightKnown)
+				fromPos.z = TheTerrainLogic->getGroundHeight(fromPos.x , fromPos.y);
+			heightKnown = true;
+		};
 
 		for( int i=0; i<numNeighbors; i++ )
 		{
@@ -2467,6 +2539,7 @@ Int Pathfinder::examineNeighboringCells(PathfindCell *parentCell, PathfindCell *
 			// do the gravity check here
 			if ( locomotorSet.isDownhillOnly() )
 			{
+				needHeight();
 				Coord3D toPos;
 				toPos.x = newCellCoord.x * PATHFIND_CELL_SIZE_F ;
 				toPos.y = newCellCoord.y * PATHFIND_CELL_SIZE_F ;
@@ -2532,6 +2605,7 @@ Int Pathfinder::examineNeighboringCells(PathfindCell *parentCell, PathfindCell *
 			}
 
 			if (newCell->getType() == PathfindCell::CELL_CLIFF && !newCell->getPinched() ) {
+				needHeight();
 				Coord3D toPos;
 				toPos.x = newCellCoord.x * PATHFIND_CELL_SIZE_F ;
 				toPos.y = newCellCoord.y * PATHFIND_CELL_SIZE_F ;
@@ -2621,6 +2695,7 @@ Int Pathfinder::examineNeighboringCells(PathfindCell *parentCell, PathfindCell *
 Path *Pathfinder::findPath( Object *obj, const LocomotorSet& locomotorSet, const Coord3D *from,
 													 const Coord3D *rawTo)
 {
+	uaSearchFor(obj);
 	if (!clientSafeQuickDoesPathExist(locomotorSet, from, rawTo)) {
 		return nullptr;
 	}
@@ -2644,6 +2719,79 @@ Path *Pathfinder::findPath( Object *obj, const LocomotorSet& locomotorSet, const
 
 	return nullptr;
 }
+/**
+ * UA build: a search whose goal cannot be reached looks at every cell it can get to, 30000 of them, and takes 50 ms.
+ * Often the goal lies in a small closed off place, between buildings or behind enemies who stand still. So look the other way
+ * round, from the goal outwards: if that place is small and holds no cell that the search has seen, there is no way.
+ * Whoever may be entered here may also be entered in examineNeighboringCells; where a bridge or a wall is near, everything may.
+ * So the answer "closed off" is only given when the search would find nothing. Only for a search that is not tunneling.
+ */
+Bool Pathfinder::uaGoalClosedOff(const Object *obj, const LocomotorSet& locomotorSet, const ICoord2D &goal, Bool isHuman,
+	Bool isCrusher, Bool centerInCell, Int radius)
+{
+	if (!obj || obj->isKindOf(KINDOF_DOZER))
+		return false;	// dozers go through buildings of their own side
+
+	const Int most = 4000;
+	const UnsignedInt places = 16384;	// a power of two
+	static ICoord2D todo[most];
+	static UnsignedInt seen[places];
+	memset(seen, 0, sizeof(seen));
+	Int count = 0;
+	auto add = [&](Int x, Int y) -> Bool {
+		const UnsignedInt mark = ((UnsignedInt)(x + 1) << 16) | (UnsignedInt)(y + 1);
+		UnsignedInt at = (mark * 2654435761u) >> 18;
+		for (; seen[at]; at = (at + 1) & (places - 1))
+			if (seen[at] == mark)
+				return true;
+		if (count >= most)
+			return false;
+		seen[at] = mark;
+		todo[count].x = x;
+		todo[count++].y = y;
+		return true;
+	};
+	add(goal.x, goal.y);
+	for (Int next = 0; next < count; ++next)
+	{
+		ICoord2D at = todo[next];
+		PathfindCell *cell = getCell(LAYER_GROUND, at.x, at.y);
+		if (!cell || (isHuman && checkCellOutsideExtents(at)))
+			continue;
+		if (cell->hasInfo() && (cell->getOpen() || cell->getClosed()))
+			return false;	// the search has been here
+		Bool nearLayer = false;
+		for (Int layer = LAYER_GROUND + 1; layer <= LAYER_LAST; ++layer)
+		{
+			if (!m_layers[layer].uaIsNear(at.x, at.y, radius + 2))
+				continue;
+			nearLayer = true;
+			PathfindCell *above = getCell((PathfindLayerEnum)layer, at.x, at.y);
+			if (above && above->hasInfo() && (above->getOpen() || above->getClosed()))
+				return false;
+		}
+		if (!nearLayer)
+		{
+			if (!validMovementPosition(isCrusher, locomotorSet.getValidSurfaces(), cell))
+				continue;
+			TCheckMovementInfo info;
+			info.cell = at;
+			info.layer = LAYER_GROUND;
+			info.centerInCell = centerInCell;
+			info.radius = radius;
+			info.considerTransient = false;
+			info.acceptableSurfaces = locomotorSet.getValidSurfaces();
+			if (!checkForMovement(obj, info) || info.enemyFixed)
+				continue;
+		}
+		for (Int dx = -1; dx <= 1; ++dx)
+			for (Int dy = -1; dy <= 1; ++dy)
+				if (!add(at.x + dx, at.y + dy))
+					return false;	// not a small place
+	}
+	return true;
+}
+
 /**
  * Find a short, valid path between given locations.
  * Uses A* algorithm.
@@ -2801,6 +2949,11 @@ Path *Pathfinder::internalFindPath( Object *obj, const LocomotorSet& locomotorSe
 	m_closedList.reset();
 
 	Int cellCount = 0;
+	const Int LONG_SEARCH = 2500;
+	const Int LONGEST_SEARCH = 25000;	// the pool of cells used to end it after about 12000, in the middle of good ways
+	Bool lookedFromGoal = false, closedOff = false;
+	// self-test: go on with the search to see that the answer was right
+	static const Bool s_checkClosedOff = getenv("UA_PATHCHECK") != nullptr;
 
 	//
 	// Continue search until "open" list is empty, or
@@ -2808,13 +2961,28 @@ Path *Pathfinder::internalFindPath( Object *obj, const LocomotorSet& locomotorSe
 	//
 	while( !m_openList.empty() )
 	{
+		if (cellCount > LONGEST_SEARCH)
+			break;
+		if (cellCount > LONG_SEARCH && !lookedFromGoal && !m_isTunneling)
+		{
+			lookedFromGoal = true;
+			ICoord2D goalNdx = { goalCell->getXIndex(), goalCell->getYIndex() };
+			closedOff = uaGoalClosedOff(obj, locomotorSet, goalNdx, isHuman, isCrusher, centerInCell, radius);
+			if (closedOff && !s_checkClosedOff)
+				break;
+		}
+
 		// take head cell off of open list - it has lowest estimated total path cost
 		parentCell = m_openList.getHead();
 		parentCell->removeFromOpenList(m_openList);
 
 		if (parentCell == goalCell)
 		{
+			if (closedOff)
+				fprintf(stderr, "[PATHCHECK] WRONG: a way was found to a goal called closed off, %.0f %.0f to %.0f %.0f\n", from->x, from->y, to->x, to->y);
 			// success - found a path to the goal
+			if (cellCount > 12000 && UASpike::on())
+				fprintf(stderr, "[PATHCHECK] a way found after %d cells, %.0f %.0f to %.0f %.0f\n", cellCount, from->x, from->y, to->x, to->y);
 			Bool show = TheGlobalData->m_debugAI==AI_DEBUG_PATHS;
 #ifdef INTENSE_DEBUG
 			DEBUG_LOG(("internal find path SUCCESS..."));
@@ -2863,6 +3031,8 @@ Path *Pathfinder::internalFindPath( Object *obj, const LocomotorSet& locomotorSe
 	}
 
 	// failure - goal cannot be reached
+	if (cellCount > LONG_SEARCH && UASpike::on())
+		fprintf(stderr, "[PATHCHECK] no way after %d cells, %.0f %.0f to %.0f %.0f, goal closed off: %d\n", cellCount, from->x, from->y, to->x, to->y, (Int)closedOff);
 #if defined(RTS_DEBUG)
 #ifdef INTENSE_DEBUG
 	DEBUG_LOG(("internal find path FAILURE..."));
@@ -3501,7 +3671,7 @@ Path *Pathfinder::findGroundPath( const Coord3D *from,
 				if (newCell->getType() != PathfindCell::CELL_CLEAR) {
 					continue;
 				}
-				if (newCell->getPinched()) {
+				if (newCell->getPinched() && !uaAtPontoon(newCell->getLayer(), newCellCoord.x, newCellCoord.y)) {
 					continue;
 				}
 				neighborFlags[i] = true;
@@ -3515,7 +3685,7 @@ Path *Pathfinder::findGroundPath( const Coord3D *from,
 #if RETAIL_COMPATIBLE_CRC
 				// TheSuperHackers @fix helmutbuhler 11/06/2025 The indentation was wrong on retail here.
 				newCostSoFar = newCell->costSoFar( parentCell );
-				if (clearDiameter<pathDiameter) {
+				if (clearDiameter<pathDiameter && !uaAtPontoon(newCell->getLayer(), newCellCoord.x, newCellCoord.y)) {	// UA build: a pontoon is narrow, a group still takes it
 					int delta = pathDiameter-clearDiameter;
 					newCostSoFar += 0.6f*(delta*COST_ORTHOGONAL);
 				}
@@ -3524,7 +3694,7 @@ Path *Pathfinder::findGroundPath( const Coord3D *from,
 #else
 			}
 			newCostSoFar = newCell->costSoFar( parentCell );
-			if (clearDiameter<pathDiameter) {
+			if (clearDiameter<pathDiameter && !uaAtPontoon(newCell->getLayer(), newCellCoord.x, newCellCoord.y)) {	// UA build: a pontoon is narrow, a group still takes it
 				int delta = pathDiameter-clearDiameter;
 				newCostSoFar += 0.6f*(delta*COST_ORTHOGONAL);
 			}
@@ -3955,7 +4125,7 @@ Path *Pathfinder::internal_findHierarchicalPath( Bool isHuman, const LocomotorSu
 		if (!reachedGoal && m_zoneManager.interactsWithBridge(parentCell->getXIndex(), parentCell->getYIndex())) {
 			Int i;
 			for (i=0; i<=LAYER_LAST; i++) {
-				if (m_layers[i].isUnused() || m_layers[i].isDestroyed()) {
+				if (m_layers[i].isUnused() || m_layers[i].isDestroyed() || m_layers[i].uaIsHidden(m_uaSide)) {
 					continue;
 				}
 				ICoord2D ndx;
@@ -4356,7 +4526,7 @@ Bool Pathfinder::findBrokenBridge(const LocomotorSet& locoSet,
 	// Check broken bridges.
 	Int i;
 	for (i=0; i<=LAYER_LAST; i++) {
-		if (m_layers[i].isDestroyed()) {
+		if (m_layers[i].isDestroyed() && !m_layers[i].uaIsPontoon()) {	// UA build: nobody repairs a sunk pontoon
 			if (m_layers[i].connectsZones(&m_zoneManager, locoSet, zone1, zone2)) {
 				*bridgeID = m_layers[i].getBridgeID();
 				return true;
@@ -4599,6 +4769,7 @@ Int Pathfinder::checkPathCost(Object *obj, const LocomotorSet& locomotorSet, con
 		const Coord3D *rawTo)
 {
 	//CRCDEBUG_LOG(("Pathfinder::checkPathCost()"));
+	uaSearchFor(obj);
 	if (m_isMapReady == false) return 0;
 	enum {MAX_COST = 0x7fff0000};
 	if (!obj) return MAX_COST;
@@ -4861,6 +5032,7 @@ Path *Pathfinder::findClosestPath( Object *obj, const LocomotorSet& locomotorSet
 																	Coord3D *rawTo, Bool blocked, Real pathCostMultiplier, Bool moveAllies)
 {
 	//CRCDEBUG_LOG(("Pathfinder::findClosestPath()"));
+	uaSearchFor(obj);
 #ifdef DEBUG_LOGGING
 	Int startTimeMS = ::GetTickCount();
 #endif
@@ -5121,7 +5293,8 @@ Path *Pathfinder::findClosestPath( Object *obj, const LocomotorSet& locomotorSet
 			}
 		}
 		// If we haven't already found the goal cell, continue examining. [8/25/2003]
-		if (!foundGoal) {
+		// UA build: nor after so many cells, which is where the smaller pool of cells used to end it.
+		if (!foundGoal && count < 12000) {
 			// Check to see if we can change layers in this cell.
 			checkChangeLayers(parentCell);
 			count += examineNeighboringCells(parentCell, goalCell, locomotorSet, isHuman, centerInCell, radius, startCellNdx, obj, NO_ATTACK);
@@ -6511,6 +6684,7 @@ Path *Pathfinder::getMoveAwayFromPath(Object* obj, Object *otherObj,
 {
 	if (!m_isMapReady)
 		return nullptr; // Should always be ok.
+	uaSearchFor(obj);
 
 #ifdef DEBUG_LOGGING
 	Int startTimeMS = ::GetTickCount();
@@ -6699,6 +6873,7 @@ Path *Pathfinder::patchPath( const Object *obj, const LocomotorSet& locomotorSet
 		Path *originalPath, Bool blocked )
 {
 	//CRCDEBUG_LOG(("Pathfinder::patchPath()"));
+	uaSearchFor(obj);
 #ifdef DEBUG_LOGGING
 	Int startTimeMS = ::GetTickCount();
 #endif
@@ -6972,6 +7147,7 @@ Path *Pathfinder::findAttackPath( const Object *obj, const LocomotorSet& locomot
 		}
 	}
 
+	uaSearchFor(obj);
 	const Int ATTACK_CELL_LIMIT = 2500; // this is a rather expensive operation, so limit the search.
 
 	Bool isHuman = true;
@@ -7287,6 +7463,7 @@ Path *Pathfinder::findSafePath( const Object *obj, const LocomotorSet& locomotor
 //	Int startTimeMS = ::GetTickCount();
 #endif
 
+	uaSearchFor(obj);
 	const Int MAX_CELLS = MAX_SAFE_PATH_CELL_COUNT; // this is a rather expensive operation, so limit the search.
 
 	Bool centerInCell;

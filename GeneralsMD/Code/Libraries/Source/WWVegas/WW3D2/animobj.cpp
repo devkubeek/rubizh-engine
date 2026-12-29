@@ -194,7 +194,8 @@ void Animatable3DObjClass::Render(RenderInfoClass & rinfo)
 	//
 	// Force the hierarchy to be recalculated for single animations.
 	//
-	const bool isSingleAnim = CurMotionMode == SINGLE_ANIM && ModeAnim.AnimMode != ANIM_MODE_MANUAL;
+	// UA build: once for each moment; a picture draws the same thing up to four times (sun, world, behind cover)
+	const bool isSingleAnim = CurMotionMode == SINGLE_ANIM && ModeAnim.AnimMode != ANIM_MODE_MANUAL && ModeAnim.LastSyncTime != WW3D::Get_Logic_Time_Milliseconds();
 
 	if (isSingleAnim || !Is_Hierarchy_Valid() || Are_Sub_Object_Transforms_Dirty()) {
 		Update_Sub_Object_Transforms();
@@ -208,7 +209,8 @@ void Animatable3DObjClass::Special_Render(SpecialRenderInfoClass & rinfo)
 	//
 	// Force the hierarchy to be recalculated for single animations.
 	//
-	const bool isSingleAnim = CurMotionMode == SINGLE_ANIM && ModeAnim.AnimMode != ANIM_MODE_MANUAL;
+	// UA build: once for each moment; a picture draws the same thing up to four times (sun, world, behind cover)
+	const bool isSingleAnim = CurMotionMode == SINGLE_ANIM && ModeAnim.AnimMode != ANIM_MODE_MANUAL && ModeAnim.LastSyncTime != WW3D::Get_Logic_Time_Milliseconds();
 
 	if (isSingleAnim || !Is_Hierarchy_Valid()) {
 		Update_Sub_Object_Transforms();

@@ -419,6 +419,36 @@ Bridge::Bridge(Object *bridgeObj)
 
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
+Bridge::Bridge(const Object *pontoon, const Coord3D& from, const Coord3D& to, Real width) :
+m_next(nullptr),
+m_layer(LAYER_GROUND)
+{
+	m_uaPontoon = TRUE;
+	m_templateName = pontoon->getTemplate()->getName();
+	Coord2D across;
+	across.x = -(to.y - from.y);
+	across.y = to.x - from.x;
+	across.normalize();
+	across.x *= width / 2;
+	across.y *= width / 2;
+	m_bridgeInfo.bridgeWidth = width;
+	m_bridgeInfo.from = from;
+	m_bridgeInfo.to = to;
+	m_bridgeInfo.fromLeft.set(from.x + across.x, from.y + across.y, from.z);
+	m_bridgeInfo.fromRight.set(from.x - across.x, from.y - across.y, from.z);
+	m_bridgeInfo.toLeft.set(to.x + across.x, to.y + across.y, to.z);
+	m_bridgeInfo.toRight.set(to.x - across.x, to.y - across.y, to.z);
+	m_bridgeInfo.bridgeObjectID = pontoon->getID();
+
+	m_bounds.lo = m_bridgeInfo.fromLeft.asCoord2D();
+	m_bounds.hi = m_bounds.lo;
+	m_bounds.uniteWith(m_bridgeInfo.fromRight.asCoord2D());
+	m_bounds.uniteWith(m_bridgeInfo.toLeft.asCoord2D());
+	m_bounds.uniteWith(m_bridgeInfo.toRight.asCoord2D());
+}
+
+//-------------------------------------------------------------------------------------------------
+//-------------------------------------------------------------------------------------------------
 Bridge::~Bridge()
 {
 
@@ -918,6 +948,18 @@ Real Bridge::getBridgeHeight(const Coord3D *pLoc, Coord3D* normal)
 		normal->z = plane.N.Z;
 	}
 
+	// UA build: a pontoon ends inside a sloping bank, its last cells lie under the ground
+	if (m_uaPontoon)
+	{
+		Coord3D slope;
+		const Real ground = TheTerrainLogic->getGroundHeight(pLoc->x, pLoc->y, &slope);
+		if (ground > t*factor)
+		{
+			if (normal)
+				*normal = slope;
+			return ground;
+		}
+	}
 	return t*factor;
 }
 
@@ -943,6 +985,7 @@ TerrainLogic::TerrainLogic()
 
 	m_waypointListHead = nullptr;
 	m_bridgeListHead = nullptr;
+	m_uaResting = nullptr;
 	m_mapData = nullptr;
 	m_bridgeDamageStatesChanged = FALSE;
 	m_mapDX = 0;
@@ -1955,6 +1998,8 @@ void TerrainLogic::deleteBridges()
 {
 	Bool bridgesChanged = m_bridgeListHead != nullptr;
 
+	while (m_uaResting)
+		uaPontoon(m_uaResting, TRUE);
 	Bridge *pNext = nullptr;
 	Bridge *pBridge;
 	// Traverse all waypoints.
@@ -1968,6 +2013,37 @@ void TerrainLogic::deleteBridges()
 	if (bridgesChanged && TheTacticalView) {
 		TheTacticalView->onBridgeChanged();
 	}
+}
+
+//-------------------------------------------------------------------------------------------------
+//-------------------------------------------------------------------------------------------------
+void TerrainLogic::uaForget( Bridge *resting )
+{
+	uaPontoon(resting, FALSE);								// now it is the first one there, if it was not
+	m_uaResting = resting->getNext();
+	resting->setNext(nullptr);
+	deleteInstance(resting);
+}
+
+//-------------------------------------------------------------------------------------------------
+//-------------------------------------------------------------------------------------------------
+void TerrainLogic::uaPontoon( Bridge *deck, Bool lies )
+{
+	Bridge *&from = lies ? m_uaResting : m_bridgeListHead;
+	Bridge *&to = lies ? m_bridgeListHead : m_uaResting;
+	if (from == deck)
+		from = deck->getNext();
+	else
+		for (Bridge *b = from; b; b = b->getNext())
+			if (b->getNext() == deck)
+			{
+				b->setNext(deck->getNext());
+				break;
+			}
+	deck->setNext(to);
+	to = deck;
+	if (TheTacticalView)
+		TheTacticalView->onBridgeChanged();
 }
 
 //-------------------------------------------------------------------------------------------------

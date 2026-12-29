@@ -32,6 +32,8 @@
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
 #include "GameLogic/GameLogic.h"
+#include "GameClient/UASelfTest.h"
+#include "GameClient/UAStrikes.h"
 
 
 //-------------------------------------------------------------------------------------------------
@@ -437,6 +439,11 @@ const EvaCheckInfo *Eva::getEvaCheckInfo(AsciiString name)
 //-------------------------------------------------------------------------------------------------
 void Eva::setShouldPlay(EvaMessage messageToPlay)
 {
+	const Bool ours = UAStrikes_ownWords(messageToPlay);	// UA build: the recordings name weapons that no army of ours has
+	if (UASelfTest_on())
+		fprintf(stderr, "[EVA] frame %u %s%s\n", TheGameLogic ? TheGameLogic->getFrame() : 0u, messageToName(messageToPlay).str(), ours ? " (our own words)" : "");
+	if (ours)
+		return;
 	m_shouldPlay[messageToPlay] = TRUE;
 
   // DEBUG_LOG( ( "Eva message %s play requested", messageToName( messageToPlay).str() ) );

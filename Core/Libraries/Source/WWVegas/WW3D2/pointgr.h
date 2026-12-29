@@ -86,6 +86,7 @@ public:
 									float vpxmin = 0.0f, float vpymin = 0.0f,
 									float vpxmax = 0.0f, float vpymax = 0.0f);
 	void						Set_Texture_UV_Rects(const RectClass* rects);
+	void						Set_Sunny_Side(const float* shares, const Vector3& to_sun);	///< UA build: share per point (null: none) and the way to the sun in the world
 	void						Set_Point_Size(float size);
 	float						Get_Point_Size();
 	void						Set_Point_Color(Vector3 color);
@@ -158,6 +159,8 @@ protected:
 	ShareBufferClass<unsigned char> *	PointFrame; // (null if not used) frame indices
 	int											PointCount;	// Active (if APT) or total point count
 
+	const float *		SunShares;	// (null if not used) how much lighter each point is on the side of the sun
+	Vector3				ToSun;
 	const RectClass *	TextureUVRects; // (null if not used) uv rectangle per point
 	// See comments for Get/Set_Frame_Row_Column_Count_Log2 above
 	unsigned char			FrameRowColumnCountLog2;		// MUST be equal or lesser than 4

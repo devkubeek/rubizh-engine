@@ -236,11 +236,9 @@ WWINLINE float WWMath::Powf(float x, float y)
 
 WWINLINE float WWMath::Sqrt(float x)
 {
-#if USE_DETERMINISTIC_MATH
-	return gm_sqrtf(x);
-#else
+	// UA build: a root is rounded exactly by every processor, so the instruction gives the same bits as gm_sqrtf, which finds
+	// them one by one (all 2^32 numbers compared). The other functions have to stay with gm_.
 	return sqrtf(x);
-#endif
 }
 
 WWINLINE double WWMath::Sqrt(double x)
@@ -254,17 +252,13 @@ WWINLINE double WWMath::Sqrt(double x)
 
 WWINLINE float WWMath::Sqrtf(float x)
 {
-#if USE_DETERMINISTIC_MATH
-	return gm_sqrtf(x);
-#else
 	return sqrtf(x);
-#endif
 }
 
 WWINLINE float WWMath::Inv_Sqrt_Legacy(float a)
 {
 #if USE_DETERMINISTIC_MATH
-	return 1.0f / gm_sqrtf(a);
+	return 1.0f / sqrtf(a);
 
 #elif defined(_MSC_VER) && defined(_M_IX86)
 	// Some 30% faster inverse square root than regular C++ compiled, from Intel's math library

@@ -131,6 +131,7 @@ MeshGeometryClass & MeshGeometryClass::operator = (const MeshGeometryClass & tha
 		REF_PTR_SET(PlaneEq,that.PlaneEq);
 		REF_PTR_SET(VertexShadeIdx,that.VertexShadeIdx);
 		REF_PTR_SET(VertexBoneLink,that.VertexBoneLink);
+		UASoft = that.UASoft;
 
 		// Clone the cull tree..
 		REF_PTR_RELEASE(CullTree);
@@ -169,6 +170,7 @@ void MeshGeometryClass::Reset_Geometry(int polycount,int vertcount)
 	REF_PTR_RELEASE(PlaneEq);
 	REF_PTR_RELEASE(VertexShadeIdx);
 	REF_PTR_RELEASE(VertexBoneLink);
+	UASoft.reset();
 	REF_PTR_RELEASE(CullTree);
 
 	PolyCount = polycount;
@@ -688,32 +690,57 @@ bool MeshGeometryClass::intersect_obbox_brute_force(OBBoxIntersectionTestClass &
 // This function gets used if the mesh does not have a CullTree.
 bool MeshGeometryClass::cast_ray_brute_force(RayCollisionTestClass & raytest)
 {
-	int srtri;
-	TriClass tri;
 	const Vector3 * loc = Get_Vertex_Array();
 	const TriIndex * polyverts = Get_Polygon_Array();
-#ifndef COMPUTE_NORMALS
-	const Vector4 * norms = Get_Plane_Array();
-#endif
+
+	/*
+	** UA build: two planes that cross in the ray. A triangle that lies clearly on one side of one of them cannot be hit: that
+	** leaves a few of the thousands of a model of today, and only those need a normal. The mouse asks in every picture.
+	*/
+	const Vector3 start = raytest.Ray.Get_P0(), way = raytest.Ray.Get_DP();
+	const float x = WWMath::Fabs(way.X), y = WWMath::Fabs(way.Y), z = WWMath::Fabs(way.Z);
+	Vector3 across, up;
+	Vector3::Cross_Product(way, x <= y && x <= z ? Vector3(1.0f, 0.0f, 0.0f) : y <= z ? Vector3(0.0f, 1.0f, 0.0f) : Vector3(0.0f, 0.0f, 1.0f), &across);
+	across.Normalize();
+	Vector3::Cross_Product(way, across, &up);
+	up.Normalize();
+	const float across0 = Vector3::Dot_Product(across, start), up0 = Vector3::Dot_Product(up, start);
+	const float CLEARLY = 0.05f;
 
 	/*
 	** Loop over each polygon
 	*/
 	bool hit = false;
-	for (srtri=0; srtri < Get_Polygon_Count(); srtri++) {
+	const int count = Get_Polygon_Count();
+	for (int srtri=0; srtri < count; srtri++) {
 
-		// TODO: find a better way to do this?
-		tri.V[0] = &(loc[ polyverts[srtri][0] ]);
-		tri.V[1] = &(loc[ polyverts[srtri][1] ]);
-		tri.V[2] = &(loc[ polyverts[srtri][2] ]);
+		const Vector3 & p0 = loc[ polyverts[srtri][0] ];
+		const Vector3 & p1 = loc[ polyverts[srtri][1] ];
+		const Vector3 & p2 = loc[ polyverts[srtri][2] ];
 
-#ifdef COMPUTE_NORMALS
-		static Vector3 _normal;
-		tri.N = &_normal;
-		tri.Compute_Normal();
-#else
-		tri.N = (Vector3 *)&(norms[srtri]);
-#endif
+		const float a0 = Vector3::Dot_Product(across, p0) - across0;
+		const float a1 = Vector3::Dot_Product(across, p1) - across0;
+		const float a2 = Vector3::Dot_Product(across, p2) - across0;
+		if ((a0 > CLEARLY && a1 > CLEARLY && a2 > CLEARLY) || (a0 < -CLEARLY && a1 < -CLEARLY && a2 < -CLEARLY))
+			continue;
+		const float b0 = Vector3::Dot_Product(up, p0) - up0;
+		const float b1 = Vector3::Dot_Product(up, p1) - up0;
+		const float b2 = Vector3::Dot_Product(up, p2) - up0;
+		if ((b0 > CLEARLY && b1 > CLEARLY && b2 > CLEARLY) || (b0 < -CLEARLY && b1 < -CLEARLY && b2 < -CLEARLY))
+			continue;
+
+		// as in Compute_Plane_Equations
+		Vector3 a,b,normal;
+		Vector3::Subtract(p1,p0,&a);
+		Vector3::Subtract(p2,p0,&b);
+		Vector3::Cross_Product(a,b,&normal);
+		normal.Normalize();
+
+		TriClass tri;
+		tri.V[0] = &p0;
+		tri.V[1] = &p1;
+		tri.V[2] = &p2;
+		tri.N = &normal;
 
 		if (CollisionMath::Collide(raytest.Ray, tri, raytest.Result)) {
 			hit = true;
@@ -1328,6 +1355,12 @@ WW3DErrorType MeshGeometryClass::read_vertex_influences(ChunkLoadClass & cload)
 			return WW3D_ERROR_LOAD_FAILED;
 		}
 		links[i] = vinf.BoneIdx;
+		if (vinf.Pad[2] != 0)
+		{
+			if (!UASoft)
+				UASoft = std::make_shared<UASoftJoints>();
+			UASoft->List.push_back({ i, (uint16)(vinf.Pad[0] | (vinf.Pad[1] << 8)), vinf.Pad[2] / 255.0f, Vector3(0,0,0), Vector3(0,0,0) });
+		}
 	}
 	Set_Flag(SKIN,true);
 
@@ -1373,6 +1406,10 @@ void MeshGeometryClass::Scale(const Vector3 &sc)
 	BoundBoxMin.Scale(sc);
 	BoundBoxMax.Scale(sc);
 	BoundSphereCenter.Scale(sc);
+	if (UASoft) {
+		UASoft = std::make_shared<UASoftJoints>(*UASoft);
+		UASoft->Ready = false;
+	}
 
 	float max;
 	max = (sc.X > sc.Y)	? sc.X	: sc.Y;
@@ -1411,10 +1448,53 @@ void MeshGeometryClass::get_deformed_vertices(Vector3 *dst_vert,const HTreeClass
 {
 	Vector3 * src_vert = Vertex->Get_Array();
 	uint16 * bonelink = VertexBoneLink->Get_Array();
-	for (int vi = 0; vi < Get_Vertex_Count(); vi++) {
-		const Matrix3D & tm = htree->Get_Transform(bonelink[vi]);
-		Matrix3D::Transform_Vector(tm, src_vert[vi], &(dst_vert[vi]));
+	const int count = Get_Vertex_Count();
+	for (int vi = 0; vi < count;) {
+		// the vertices of one bone lie together
+		const int link = bonelink[vi];
+		const Matrix3D tm = htree->Get_Transform(link);
+		for (; vi < count && bonelink[vi] == link; vi++) {
+			const float x = src_vert[vi].X, y = src_vert[vi].Y, z = src_vert[vi].Z;
+			dst_vert[vi].X = tm[0][0] * x + tm[0][1] * y + tm[0][2] * z + tm[0][3];
+			dst_vert[vi].Y = tm[1][0] * x + tm[1][1] * y + tm[1][2] * z + tm[1][3];
+			dst_vert[vi].Z = tm[2][0] * x + tm[2][1] * y + tm[2][2] * z + tm[2][3];
+		}
 	}
+	if (const std::vector<UASoftVertex> * soft = ua_soft(htree))
+		for (const UASoftVertex & s : *soft)
+		{
+			Vector3 other;
+			Matrix3D::Transform_Vector(htree->Get_Transform(s.Bone), s.At, &other);
+			dst_vert[s.Vertex] += (other - dst_vert[s.Vertex]) * s.Share;
+		}
+}
+
+const std::vector<MeshGeometryClass::UASoftVertex> * MeshGeometryClass::ua_soft(const HTreeClass * htree)
+{
+	if (!UASoft || htree == nullptr)
+		return nullptr;
+	if (!UASoft->Ready)
+	{
+		// from the first bone into the second, both at rest
+		UASoft->Ready = true;
+		const Vector3 * normals = Get_Vertex_Normal_Array();
+		const uint16 * bones = VertexBoneLink->Get_Array();
+		std::vector<UASoftVertex> good;
+		for (UASoftVertex & s : UASoft->List)
+		{
+			if (s.Bone >= htree->Num_Pivots() || bones[s.Vertex] >= htree->Num_Pivots())
+				continue;
+			const Matrix3D first = htree->UA_Rest(bones[s.Vertex]), second = htree->UA_Rest(s.Bone);
+			Vector3 at, normal;
+			Matrix3D::Transform_Vector(first, Vertex->Get_Array()[s.Vertex], &at);
+			Matrix3D::Rotate_Vector(first, normals[s.Vertex], &normal);
+			Matrix3D::Inverse_Transform_Vector(second, at, &s.At);
+			Matrix3D::Inverse_Rotate_Vector(second, normal, &s.Normal);
+			good.push_back(s);
+		}
+		UASoft->List.swap(good);
+	}
+	return &UASoft->List;
 }
 
 
@@ -1450,4 +1530,5 @@ void MeshGeometryClass::get_deformed_vertices(Vector3 *dst_vert, Vector3 *dst_no
 		VectorProcessorClass::Transform(dst_norm+vi,src_norm+vi,mytm,cnt-vi);
 		vi=cnt;
 	}
+	UA_Soft_Vertices(htree, [&](int v, const Vector3 & at, const Vector3 & normal) { dst_vert[v] = at; dst_norm[v] = normal; });
 }

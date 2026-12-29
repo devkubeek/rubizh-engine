@@ -31,6 +31,8 @@
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#include "GameClient/UACamera.h"
+
 #include "Common/GameUtility.h"
 #include "Common/NameKeyGenerator.h"
 #include "Common/Player.h"
@@ -321,7 +323,7 @@ WindowMsgHandledType LeftHUDInput( GameWindow *window, UnsignedInt msg,
 					(! TheGlobalData->m_useAlternateMouse && msg == GWM_RIGHT_DOWN) ||
 					(TheGlobalData->m_useAlternateMouse && msg == GWM_LEFT_DOWN)	)
 				{
-					TheTacticalView->userLookAt( &world );
+					UACamera_go( &world );
 					break;
 				}
 

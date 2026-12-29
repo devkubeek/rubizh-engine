@@ -39,6 +39,7 @@
 #include "Common/PlayerList.h"
 #include "Common/GameAudio.h"
 #include "Common/GameEngine.h"
+#include "Common/UASpike.h"
 #include "Common/INI.h"
 #include "Common/INIException.h"
 #include "Common/MessageStream.h"
@@ -85,6 +86,14 @@
 #include "GameLogic/ScriptEngine.h"
 #include "GameLogic/SidesList.h"
 
+#include "GameClient/UACamera.h"
+#include "GameClient/UASettings.h"
+#include "GameClient/UAEnd.h"
+#include "GameClient/UAReplayBar.h"
+#include "GameNetwork/UAReturn.h"
+#include "GameNetwork/UASteps.h"
+#include "GameClient/UASelfTest.h"
+#include "GameClient/UASandboxBar.h"
 #include "GameClient/ClientInstance.h"
 #include "GameClient/FXList.h"
 #include "GameClient/GameClient.h"
@@ -206,9 +215,9 @@ static void updateWindowTitle()
 	}
 
 #if RTS_GENERALS
-	UnicodeString gameTitle = TheGameText->FETCH_OR_SUBSTITUTE("GUI:Command&ConquerGenerals", L"Command and Conquer Generals");
+	UnicodeString gameTitle = TheGameText->FETCH_OR_SUBSTITUTE("GUI:Command&ConquerGenerals", L"RUBIZH");
 #elif RTS_ZEROHOUR
-	UnicodeString gameTitle = TheGameText->FETCH_OR_SUBSTITUTE("GUI:Command&ConquerGenerals", L"Command and Conquer Generals Zero Hour");
+	UnicodeString gameTitle = TheGameText->FETCH_OR_SUBSTITUTE("GUI:Command&ConquerGenerals", L"RUBIZH");
 #endif
 
 	if (!gameTitle.isEmpty())
@@ -232,6 +241,7 @@ static void updateWindowTitle()
 		title.concat(L" ");
 		title.concat(gameVersion.str());
 	}
+	title = L"RUBIZH";	// UA build: the name of the window is the name of the mode, not of the original game
 
 	if (!title.isEmpty())
 	{
@@ -479,7 +489,7 @@ void GameEngine::init()
 			{
 				fprintf(f,
 				"; -----------------------------------------------------------------------------\n"
-				"; SagePatch - Casual QoL overrides for GeneralsX\n"
+				"; SagePatch - Casual QoL overrides for RUBIZH\n"
 				";\n"
 				"; Loaded by the engine after the BIG-archived Data/INI/GameData.ini, so values here\n"
 				"; override (not append to) the originals. A loose Data/INI/GameData.ini that you author\n"
@@ -499,7 +509,7 @@ void GameEngine::init()
 					"  TerrainDrawDistanceScale = 1.05\n"
 					// GeneralsX @tweak felipebraz 20/06/2026 Default render FPS limit to 60 FPS in SagePatch.ini
 					"  UseFPSLimit = Yes\n"
-					"  FramesPerSecondLimit = 60\n"
+					"  FramesPerSecondLimit = 120 ; UA120\n"
 					"End\n"
 				);
 				fclose(f);
@@ -529,9 +539,24 @@ void GameEngine::init()
 						FILE *fw = fopen(sagePatchPath.str(), "wb");
 						if (fw)
 						{
-							fprintf(fw, "%s  ; Migrated 60 FPS defaults\n  UseFPSLimit = Yes\n  FramesPerSecondLimit = 60\nEnd\n", buffer);
+							fprintf(fw, "%s  ; Migrated FPS defaults\n  UseFPSLimit = Yes\n  FramesPerSecondLimit = 120 ; UA120\nEnd\n", buffer);
 							fclose(fw);
 						}
+					}
+				}
+				// UA build: the 60 written by older versions becomes 120, once. A number the player puts there afterwards stays.
+				else if (!strstr(buffer, "UA120"))
+				{
+					static const char OLD_LIMIT[] = "FramesPerSecondLimit = 60";
+					const char *const old = strstr(buffer, OLD_LIMIT);
+					const char *const rest = old ? old + sizeof(OLD_LIMIT) - 1 : nullptr;
+					FILE *const fw = rest && (*rest == '\r' || *rest == '\n' || *rest == ' ' || *rest == '\0') ? fopen(sagePatchPath.str(), "wb") : nullptr;
+					if (fw)
+					{
+						fwrite(buffer, 1, old - buffer, fw);
+						fputs("FramesPerSecondLimit = 120 ; UA120", fw);
+						fputs(rest, fw);
+						fclose(fw);
 					}
 				}
 				delete[] buffer;
@@ -548,6 +573,8 @@ void GameEngine::init()
 				ini.load(USER_GAME_DATA_INI_PATH, INI_LOAD_OVERWRITE, nullptr);
 			}
 		}
+
+		UASettings_load();	// limit of pictures, beat of the screen, loudness: from Options.ini, after SagePatch.ini
 	}
 
 	#ifdef DUMP_PERF_STATS///////////////////////////////////////////////////////////////////////////
@@ -754,6 +781,8 @@ void GameEngine::init()
 			}
 		}
 
+		UASettings_applyPauseKey();	// the choice on the page of options goes before UAKeys.ini
+
 #if defined(RTS_DEBUG)
 		ini.loadFileDirectory("Data\\INI\\CommandMapDebug", INI_LOAD_MULTIFILE, nullptr);
 #endif
@@ -929,6 +958,7 @@ void GameEngine::reset()
 
 	if (deleteNetwork)
 	{
+		UAEnd_step("the world is gone, the network goes");
 		DEBUG_ASSERTCRASH(TheNetwork, ("Deleting null TheNetwork!"));
 		delete TheNetwork;
 		TheNetwork = nullptr;
@@ -994,6 +1024,12 @@ Int GameEngine::getPendingOfflineLogicFrames(MAYBE_UNUSED UnsignedInt logicTimeQ
 #else	//always allow this cheat key if we're in a replay game.
 	const Bool useFastMode = TheGlobalData->m_TiVOFastMode && TheGameLogic->isInReplayGame();
 #endif
+	if (UAReturn_follows() && TheGameLogic->isInGame() && !TheGameLogic->isInShellGame())		// UA build: orders come from a friend's copy
+		return UAReturn_framesDue(TheFramePacer->getUpdateTime());
+	if (UAReplay_on())			// UA build: speed and jumps of a replay
+		return UAReplay_framesDue(TheFramePacer->getUpdateTime());
+	if (UASandbox_shown())			// UA build: speed and pause of the sandbox
+		return UASandbox_framesDue(TheFramePacer->getUpdateTime());
 	if (getSimulationRate() == 60)
 		return TheFramePacer->takeOfflineLogicFrames(useFastMode);
 	const Int logicTimeScaleFps = TheFramePacer->getActualLogicTimeScaleFps(logicTimeQueryFlags);
@@ -1016,7 +1052,8 @@ Int GameEngine::getPendingOfflineLogicFrames(MAYBE_UNUSED UnsignedInt logicTimeQ
 		// TheSuperHackers @tweak xezon 06/08/2025
 		// The logic time step is now decoupled from the render update.
 		const Real targetFrameTime = 1.0f / logicTimeScaleFps;
-		m_logicTimeAccumulator += min(TheFramePacer->getUpdateTime(), targetFrameTime);
+		// UA build: on the even clock, or the steps would come after one picture and then after three
+		m_logicTimeAccumulator += min(FramePacer::UA_Step > 0.0f ? TheFramePacer->getUpdateTime() : UACamera::frameTime(), targetFrameTime);
 
 		if (m_logicTimeAccumulator >= targetFrameTime)
 		{
@@ -1037,23 +1074,34 @@ DECLARE_PERF_TIMER(GameEngine_update)
 void GameEngine::update()
 {
 	USE_PERF_TIMER(GameEngine_update)
+	typedef std::chrono::steady_clock UAClock;
+	const UAClock::time_point uaTurn = UAClock::now();
 	{
 		{
 			// VERIFY CRC needs to be in this code block.  Please to not pull TheGameLogic->update() inside this block.
 			VERIFY_CRC
 
+			UAReturn_tick();
+			UAReplay_tick();
+			UASpike part("engine: radar", 5.0);
 			TheRadar->UPDATE();
 
 			/// @todo Move audio init, update, etc, into GameClient update
 
+			part.next("engine: sound", 5.0, nullptr);
 			TheAudio->UPDATE();
+			part.stop();
 			TheGameClient->UPDATE();
+			part.next("engine: orders and clicks", 5.0, nullptr);
 			TheMessageStream->propagateMessages();
+			part.next("engine: network", 5.0, nullptr);
 
 			if (TheNetwork != nullptr)
 			{
+				UASelfTest_busy();
 				TheNetwork->UPDATE();
 			}
+			UAEnd_tick();
 
 #ifdef SAGE_USE_NGMP
 			if (!TheGlobalData->m_headless)
@@ -1065,30 +1113,64 @@ void GameEngine::update()
 
 		// TheSuperHackers @info Ignores frozen time because the script engine needs updating in the logic update regardless.
 		// GeneralsX @feature Codex 26/11/2026 Service each offline tick due between renders; lockstep grants one at a time.
-		const Int pendingFrames = getPendingLogicFrames(FramePacer::IgnoreFrozenTime);
+		Int pendingFrames = getPendingLogicFrames(FramePacer::IgnoreFrozenTime);
 		const GameMode mode = TheGameLogic->getGameMode();
+		const Bool uaReplay = pendingFrames > 0 && UAReplay_on(), uaFollows = pendingFrames > 0 && UAReturn_follows();
+		const UnsignedInt uaStarted = uaReplay || uaFollows ? timeGetTime() : 0;
+		const Bool uaNetwork = TheNetwork != nullptr;
+		const UAClock::time_point uaSteps = UAClock::now();
+		Int uaDone = 0;
 		for (Int i = 0; i < pendingFrames; ++i)
 		{
+			if (uaReplay && UAReplay_enough(uaStarted) && i > 0)
+				break;
+			if (uaFollows && i > 0 && UAReturn_enough(uaStarted))
+				break;
 			if (i > 0)
 			{
 				if (TheGameLogic->hasUpdated())
 					TheParticleSystemManager->UPDATE();
-				TheMessageStream->propagateMessages();
+				if (!uaNetwork)		// UA build: done below, before the network looked at the next step
+					TheMessageStream->propagateMessages();
 				TheGameLogic->preUpdate();
 				TheFramePacer->setTimeFrozen(isTimeFrozen());
 				TheFramePacer->setGameHalted(isGameHalted());
 				if (TheFramePacer->isGameHalted())
 					break;
 			}
+			static UASpike::Tally s_logic;
+			UASpike spike("game logic", 15.0, &s_logic);
 			TheGameLogic->UPDATE();
+			spike.stop();
 
 			if (!TheFramePacer->isTimeFrozen())
 			{
 				TheGameClient->step();
 			}
+			++uaDone;
+			// UA build: a computer that draws slowly keeps the pace of the match with several steps for one picture
+			if (uaNetwork)
+			{
+				if (i + 1 >= UASteps_allowed() || m_quitting || !TheNetwork || TheGameLogic->getGameMode() != mode || !TheGameLogic->isInGame() ||
+					!TheGameLogic->hasUpdated())
+					break;
+				TheMessageStream->propagateMessages();		// what this step tells the others leaves before the next one
+				if (!TheNetwork)
+					break;
+				TheNetwork->UPDATE();
+				if (!TheNetwork || !TheNetwork->isFrameDataReady())
+					break;
+				++pendingFrames;
+				continue;
+			}
 			if (i + 1 < pendingFrames && (m_quitting || TheNetwork || TheGameLogic->getGameMode() != mode ||
 				(!TheGameLogic->hasUpdated() && !TheFramePacer->isTimeFrozen())))
 				break;
+		}
+		if (uaNetwork && TheNetwork && TheGameLogic->isInGame())
+		{
+			const UAClock::time_point uaEnd = UAClock::now();
+			UASteps_picture(std::chrono::duration<Real, std::milli>(uaSteps - uaTurn).count(), std::chrono::duration<Real, std::milli>(uaEnd - uaSteps).count(), uaDone);
 		}
 	}
 }
@@ -1229,6 +1311,9 @@ static void uaHangWatchdogStart()
 	sa.sa_handler = uaHangStackSignal;
 	sigemptyset(&sa.sa_mask);
 	sa.sa_flags = SA_RESTART;
+	// the first call loads a library: inside the signal that waits for ever when the main thread is just asking for memory
+	void *first[4];
+	backtrace(first, 4);
 	sigaction(SIGUSR2, &sa, nullptr);
 	Dl_info info;
 	if (dladdr((void *)&uaHangStackSignal, &info))

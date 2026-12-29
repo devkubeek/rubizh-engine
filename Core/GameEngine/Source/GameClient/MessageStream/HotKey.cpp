@@ -56,7 +56,9 @@
 #include "GameClient/GameWindow.h"
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/Keyboard.h"
+#include "GameClient/UAHud.h"
 #include "GameClient/GameText.h"
+#include "GameLogic/GameLogic.h"
 #include "Common/AudioEventRTS.h"
 //-----------------------------------------------------------------------------
 // DEFINES ////////////////////////////////////////////////////////////////////
@@ -215,6 +217,8 @@ AsciiString HotKeyManager::searchHotKey( const UnicodeString& uStr )
 			tmp.concat(*(marker+1));
 			AsciiString retStr;
 			retStr.translate(tmp);
+			if (UAHud_on() && TheGameLogic && TheGameLogic->isInGame() && !TheGameLogic->isInShellGame())
+				return AsciiString::TheEmptyString;	// UA build: the buttons of the panel have keys by their place (UAHud_panelKey), no text promises another
 			return retStr;
 		}
 		marker++;

@@ -51,6 +51,16 @@
 #include "Common/StatsCollector.h"
 #include "Common/Radar.h"
 
+#include "GameLogic/UATakeover.h"
+#include "GameNetwork/UAReturn.h"
+#include "GameClient/UAEnd.h"
+#include "GameLogic/UACoalition.h"
+#include "GameClient/UASandboxBar.h"
+#include "GameLogic/UASandbox.h"
+#include "GameClient/UAMissions.h"
+#include "GameLogic/UADig.h"
+#include "GameLogic/UASpecOps.h"
+#include "GameLogic/UAShop.h"
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Locomotor.h"
@@ -83,6 +93,7 @@
 #include "GameClient/Shell.h"
 #include "GameClient/Module/BeaconClientUpdate.h"
 #include "GameClient/LookAtXlat.h"
+#include "GameClient/UAWatch.h"
 
 #include "GameNetwork/NetworkInterface.h"
 
@@ -259,6 +270,8 @@ void GameLogic::clearGameData( Bool showScoreScreen )
 	}
 
 	setClearingGameData( TRUE );
+	UAEnd_step("the match is cleared, summary %d", (Int)showScoreScreen);
+	UAReturn_matchOver();
 
 //	m_background = TheWindowManager->winCreateLayout("Menus/BlankWindow.wnd");
 //	DEBUG_ASSERTCRASH(m_background,("We Couldn't Load Menus/BlankWindow.wnd"));
@@ -271,7 +284,8 @@ void GameLogic::clearGameData( Bool showScoreScreen )
 	TheScriptActions->closeWindows(FALSE); // Close victory or defeat windows.
 
 	Bool shellGame = FALSE;
-	if ((!isInShellGame() || !isInGame()) && showScoreScreen && !TheGlobalData->m_headless)
+	const Bool uaSandbox = UASandbox_on() || UAMission_isLesson();		// UA build: nothing to count, straight back to the menu
+	if ((!isInShellGame() || !isInGame()) && showScoreScreen && !uaSandbox && !TheGlobalData->m_headless)
 	{
 		shellGame = TRUE;
 #ifdef ALLOW_DEBUG_UTILS
@@ -294,6 +308,7 @@ void GameLogic::clearGameData( Bool showScoreScreen )
 		destroyQuitMenu();
 	}
 
+	UAEnd_step("the world goes");
 	TheGameEngine->reset();
 	setGameMode(GAME_NONE);
 	// GeneralsX @feature Captain97r 05/12/2026 Return to the live-game clock after the previous world has been cleared.
@@ -329,7 +344,23 @@ void GameLogic::clearGameData( Bool showScoreScreen )
 	}
 
 	setClearingGameData( FALSE );
+	UAEnd_over();
 
+	UAMission_ended();
+	if (uaSandbox)
+	{
+		if (UASandbox_on())
+		{
+			UASandbox_ended();
+			UASandbox_forgetView();
+		}
+		if (showScoreScreen && !TheGameEngine->getQuitting())
+		{
+			destroyQuitMenu();
+			TheShell->popImmediate(FALSE);		// the setup that started it
+			TheShell->showShell(TRUE);
+		}
+	}
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -429,6 +460,21 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, void *userData )
 	if (msgPlayer == nullptr)
 	{
 		DEBUG_CRASH(("logicMessageDispatcher: Processing message from unknown player (player index '%d')", msg->getPlayerIndex()));
+		return;
+	}
+
+	// UA build: an order of a player who has come back, brought by the copy that hosts him
+	if (msg->getType() == GameMessage::MSG_UA_SEAT)
+	{
+		if (!isInGame())
+			return;
+		if (GameMessage *order = UATakeover_seat(msg))
+		{
+			logicMessageDispatcher(order, userData);
+			deleteInstance(order);
+		}
+		else
+			m_shouldValidateCRCs = -1;
 		return;
 	}
 
@@ -826,6 +872,27 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, void *userData )
 		case GameMessage::MSG_SELF_DESTRUCT:
 		{
 			onSelfDestruct(msg);
+			break;
+		}
+		case GameMessage::MSG_UA_COALITION:
+		{
+			UACoalition_order(getMessagePlayer(msg), msg->getArgument(0)->integer, msg->getArgument(1)->integer, msg->getArgument(2)->integer,
+				msg->getArgument(3)->location);
+			break;
+		}
+		case GameMessage::MSG_UA_SHOP:
+		{
+			if (msg->getArgument(0)->integer == UADIG_ORDER)
+			{
+				std::vector<Coord3D> line;			// the corners of a drawn trench
+				for (Int i = 2; i < msg->getArgumentCount() && i < 2 + UADIG_CORNERS; ++i)
+					line.push_back(msg->getArgument(i)->location);
+				UADig_order(getMessagePlayer(msg), currentlySelectedGroup, line);
+			}
+			else if (msg->getArgument(0)->integer == UASPEC_MINE || msg->getArgument(0)->integer == UASPEC_CHARGE)
+				UASpecOps_order(getMessagePlayer(msg), currentlySelectedGroup, msg->getArgument(0)->integer);
+			else
+				UAShop_order(getMessagePlayer(msg), msg->getArgument(0)->integer, msg->getArgument(1)->objectID, msg->getArgument(2)->location);
 			break;
 		}
 		case GameMessage::MSG_SET_REPLAY_CAMERA:
@@ -1282,6 +1349,7 @@ bool GameLogic::onDoSpecialPower(MAYBE_UNUSED GameMessage *msg, AIGroupPtr &curr
 
 bool GameLogic::onDoSpecialPowerAtLocation(MAYBE_UNUSED GameMessage *msg, AIGroupPtr &currentlySelectedGroup)
 {
+	UAWatch_begin(getMessagePlayer(msg));		// UA build: only a picture for the one who gave the order
 	const Bool hasAngle = msg->getArgumentCount() >= 6;
 	Int argumentIndex = 0;
 
@@ -1336,6 +1404,7 @@ bool GameLogic::onDoSpecialPowerAtLocation(MAYBE_UNUSED GameMessage *msg, AIGrou
 			currentlySelectedGroup->groupDoSpecialPowerAtLocation( specialPowerID, &targetCoord, angle, objectInWay, options );
 		}
 	}
+	UAWatch_end(getMessagePlayer(msg), -1, TheSpecialPowerStore->findSpecialPowerTemplateByID(specialPowerID), targetCoord);
 
 	return true;
 }
@@ -2371,6 +2440,16 @@ bool GameLogic::onSelfDestruct(MAYBE_UNUSED GameMessage *msg)
 {
 	Player *msgPlayer = getMessagePlayer(msg);
 
+	// UA build: he is away or has left, a bot keeps his army
+	const Int away = msg->getArgumentCount() > 1 ? msg->getArgument(1)->integer : 0;
+	if (away != 0)
+		UATakeover_hostGone(msgPlayer);
+	if (away != 0 && (away == UATAKEOVER_LEFT ? UATakeover_begin(msgPlayer, TRUE) : UATakeover_soon(msgPlayer)))
+	{
+		m_shouldValidateCRCs = -1;		// for the same reason as below
+		return true;
+	}
+
 	if (msg->getArgument(0)->boolean)
 	{
 		// transfer control to any living ally
@@ -2503,7 +2582,7 @@ bool GameLogic::onLogicCrc(MAYBE_UNUSED GameMessage *msg)
 	Player *msgPlayer = getMessagePlayer(msg);
 	if (TheNetwork)
 	{
-		if (msgPlayer->getPlayerType() != PLAYER_HUMAN)
+		if (msgPlayer->getPlayerType() != PLAYER_HUMAN && !UATakeover_leads(msgPlayer))	// who leaves by the menu is still connected for a few frames
 		{
 			return false;
 		}
@@ -2513,6 +2592,34 @@ bool GameLogic::onLogicCrc(MAYBE_UNUSED GameMessage *msg)
 		if (slotIndex < 0 || !TheNetwork->isPlayerConnected(slotIndex))
 		{
 			return false;
+		}
+
+		// UA build: compared as soon as the state of one and the same frame is there from everybody
+		if (msg->getArgumentCount() > 1)
+		{
+			typedef std::map<Int, UnsignedInt> States;
+			static std::map<UnsignedInt, States> s_states;
+			const UnsignedInt frame = (UnsignedInt)msg->getArgument(1)->integer;
+			for (auto i = s_states.begin(); i != s_states.end(); )
+				i = i->first > m_frame || i->first + 1000 < m_frame ? s_states.erase(i) : std::next(i);		// of an older match, or never complete
+			States& states = s_states[frame];
+			states[msgPlayer->getPlayerIndex()] = msg->getArgument(0)->integer;
+			Int missing = 0;
+			for (Int i = 0; i < MAX_SLOTS; ++i)
+				missing += TheNetwork->isPlayerConnected(i) ? 1 : 0;
+			for (const auto& i : states)
+			{
+				const Int slot = ThePlayerList->getSlotIndex(i.first);
+				missing -= slot >= 0 && TheNetwork->isPlayerConnected(slot) ? 1 : 0;
+			}
+			if (missing == 0)
+			{
+				m_cachedCRCs = states;
+				s_states.erase(frame);
+				if (m_shouldValidateCRCs != -1)
+					m_shouldValidateCRCs = 1;
+			}
+			return true;
 		}
 
 		if (msgPlayer->isLocalPlayer())

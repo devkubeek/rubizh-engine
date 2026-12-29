@@ -285,6 +285,14 @@ void UpdateChecker::start()
     if (s_thread != nullptr)
         return;
 
+    // UA build: RUBIZH is renewed by its own starter. This question goes to the releases of GeneralsX, another program,
+    // and would offer the player a foreign update. curl still has to be made ready here, on the main thread.
+    if (SDL_getenv("GENERALS_FORCE_UPDATE_CHECK") == nullptr)
+    {
+        curl_global_init(CURL_GLOBAL_DEFAULT);
+        return;
+    }
+
     // GeneralsX @bugfix GitHubCopilot 07/05/2026 Accept clean release builds that
     // provide either an exact tag OR a valid commit timestamp (tag may be empty in
     // some packaged CI contexts even when the binary is a real release artifact).

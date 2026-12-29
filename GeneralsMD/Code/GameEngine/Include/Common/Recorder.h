@@ -80,6 +80,7 @@ private:
 enum RecorderModeType CPP_11(: Int) {
 	RECORDERMODETYPE_RECORD,
 	RECORDERMODETYPE_PLAYBACK,
+	RECORDERMODETYPE_RETURNED, // UA build: the orders come from a friend's copy, the player takes part (UAReturn.h)
 	RECORDERMODETYPE_SIMULATION_PLAYBACK, // Play back replay without any graphics
 	RECORDERMODETYPE_NONE // this is a valid state to be in on the shell map, or in saved games
 };
@@ -133,6 +134,9 @@ public:
 
 	// Methods dealing with playback.
 	void updatePlayback();														///< The update function for playing back a file.
+	Bool uaPlayAgain();												///< the running replay from its start, for a jump back
+	void uaFollow();
+	void uaTakesPart( Int slot );
 	Bool playbackFile(AsciiString filename);					///< Starts playback of the specified file.
 	void loadQueuedReplay();													///< Play the replay file requested on startup.
 	Bool replayMatchesGameVersion(AsciiString filename); ///< Returns true if the playback is a valid playback file for this version.

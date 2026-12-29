@@ -350,6 +350,7 @@ extern void ShowInGameChat( Bool immediate = TRUE );
 void ResetInGameChat();
 void SetInGameChatType( InGameChatType chatType );
 Bool IsInGameChatActive();
+InGameChatType GetInGameChatType();	///< UA build: who reads what is written now
 
 
 // Diplomacy Controls --------------------------------------------------------------------------------

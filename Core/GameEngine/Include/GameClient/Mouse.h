@@ -245,6 +245,8 @@ public:
 		PLACE_CHARGE_INVALID,
 		HACK,
 		PARTICLE_UPLINK_CANNON,
+		NO_ATTACK,				///< UA build: the selected ones cannot hit what lies under the mouse
+		BOARD,						///< UA build: get into the machine under the mouse (a building keeps ENTER_FRIENDLY)
 
 
 		// ***** dont forget to update CursorININames[] *****
@@ -308,6 +310,7 @@ public:
 	virtual void setVisibility(Bool visible) { m_visible = visible; } // set visibility for load screens, etc
 	Bool getVisibility() { return m_visible; } // get visibility state
 
+	void uaTooltipOfThing( Bool is ) { m_uaTooltipOfThing = is; }	///< UA build: after setCursorTooltip, which forgets it
 	void drawTooltip();					///< draw the tooltip text
 	void drawCursorText();			///< draw the mouse cursor text
 	Int getCursorIndex( const AsciiString& name );
@@ -397,6 +400,7 @@ protected:
 	Bool m_displayTooltip;  /**< when the mouse has been still long enough this will be
 													set to TRUE indicating it's Ok to fire off a tooltip */
 	Bool m_isTooltipEmpty;
+	Bool m_uaTooltipOfThing;		///< UA build: it says more than the name about a thing on the map
 
 	enum { NUM_MOUSE_EVENTS = 256 };
 	MouseIO m_mouseEvents[ NUM_MOUSE_EVENTS ];  ///< for event list

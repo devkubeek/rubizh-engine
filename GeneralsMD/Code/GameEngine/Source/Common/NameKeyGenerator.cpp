@@ -75,6 +75,7 @@ void NameKeyGenerator::reset()
 //-------------------------------------------------------------------------------------------------
 void NameKeyGenerator::freeSockets()
 {
+	m_uaByKey.clear();
 	for (Int i = 0; i < SOCKET_COUNT; ++i)
 	{
 		Bucket *next;
@@ -111,15 +112,8 @@ inline UnsignedInt calcHashForLowercaseString(const char* p)
 //-------------------------------------------------------------------------------------------------
 AsciiString NameKeyGenerator::keyToName(NameKeyType key)
 {
-	for (Int i = 0; i < SOCKET_COUNT; ++i)
-	{
-		for (Bucket *b = m_sockets[i]; b; b = b->m_nextInSocket)
-		{
-			if (key == b->m_key)
-				return b->m_nameString;
-		}
-	}
-	return AsciiString::TheEmptyString;
+	const size_t at = (size_t)key;
+	return at < m_uaByKey.size() && m_uaByKey[at] ? m_uaByKey[at]->m_nameString : AsciiString::TheEmptyString;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -228,6 +222,9 @@ NameKeyType NameKeyGenerator::createNameKey(UnsignedInt hash, const AsciiString&
 	b->m_nameString = name;
 	b->m_nextInSocket = m_sockets[hash];
 	m_sockets[hash] = b;
+	if (m_uaByKey.size() <= (size_t)b->m_key)
+		m_uaByKey.resize((size_t)b->m_key + 1, nullptr);
+	m_uaByKey[(size_t)b->m_key] = b;
 
 	NameKeyType result = b->m_key;
 

@@ -37,6 +37,7 @@
 #include "GameLogic/Object.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/AIPathfind.h"
+#include "GameLogic/UAExp.h"
 
 // ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------
@@ -44,6 +45,8 @@ SupplyWarehouseDockUpdateModuleData::SupplyWarehouseDockUpdateModuleData()
 {
 	m_startingBoxesData = 1;
 	m_deleteWhenEmpty = FALSE;
+	m_uaRefillSeconds = 0;
+	m_uaRefillPart = 100;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -57,6 +60,8 @@ SupplyWarehouseDockUpdateModuleData::SupplyWarehouseDockUpdateModuleData()
 	{
 		{ "StartingBoxes",	INI::parseInt,	nullptr, offsetof( SupplyWarehouseDockUpdateModuleData, m_startingBoxesData ) },
 		{ "DeleteWhenEmpty",	INI::parseBool,	nullptr, offsetof( SupplyWarehouseDockUpdateModuleData, m_deleteWhenEmpty ) },
+		{ "RefillSeconds",	INI::parseInt,	nullptr, offsetof( SupplyWarehouseDockUpdateModuleData, m_uaRefillSeconds ) },
+		{ "RefillPart",	INI::parseInt,	nullptr, offsetof( SupplyWarehouseDockUpdateModuleData, m_uaRefillPart ) },
 		{ nullptr, nullptr, nullptr, 0 }
 	};
 
@@ -110,6 +115,7 @@ Bool SupplyWarehouseDockUpdate::action( Object* docker, Object *drone )
 	SupplyTruckAIInterface *ai = docker->getAIUpdateInterface()->getSupplyTruckAIInterface();
 	if( ai && ai->gainOneBox( m_boxesStored ) )
 	{
+		UAExp_loaded( docker, getObject() );
 		if( m_boxesStored == 0 && getSupplyWarehouseDockUpdateModuleData()->m_deleteWhenEmpty )
 		{
 			TheGameLogic->destroyObject( getObject() );
@@ -165,6 +171,16 @@ void SupplyWarehouseDockUpdate::setDockCrippled( Bool setting )
 	}
 
 	DockUpdate::setDockCrippled( setting );
+}
+
+void SupplyWarehouseDockUpdate::uaAddBoxes( Int boxes )
+{
+	m_boxesStored += boxes;
+	Drawable *draw = getObject()->getDrawable();
+	if( draw )
+	{
+		draw->updateDrawableSupplyStatus( getSupplyWarehouseDockUpdateModuleData()->m_startingBoxesData, m_boxesStored );
+	}
 }
 
 void SupplyWarehouseDockUpdate::setCashValue( Int cashValue )

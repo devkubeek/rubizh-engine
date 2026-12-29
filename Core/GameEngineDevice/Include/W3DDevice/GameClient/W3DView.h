@@ -216,6 +216,7 @@ public:
 
 	virtual void setHeightAboveGround(Real z) override;
 	virtual void setZoom(Real z) override;
+	virtual void setLocation( const ViewLocation *location ) override;
 	virtual void setZoomToMax();
 	virtual void setZoomToDefault() override;									///< Set zoom to default value
 
@@ -252,6 +253,9 @@ public:
 
 	virtual void setGuardBandBias( const Coord2D *gb ) override { m_guardBandBias.x = gb->x; m_guardBandBias.y = gb->y; }
 
+	virtual Real getUsualHeightAboveGround() const override;		///< UA build: the standard height, or the highest where there is none
+	Real uaWholeZoom( Real x, Real y ) const { return getUsualZoom(x, y); }		///< UA build: the zoom from which a match is usually seen at this place
+
 private:
 
 	CameraClass *m_3DCamera;												///< camera representation for 3D scene
@@ -262,6 +266,8 @@ private:
 	Bool m_nextWireFrameEnabled;											///< used to delay wireframe changes by 1 frame (needed for transitions).
 
 
+	Coord2D m_uaBreath = { 0.0f, 0.0f };		///< UA build: the camera floats a little by itself, see UACamera.h
+	Real m_uaNearer = 0.0f;
 	Coord2D m_shakeOffset;													///< the offset to add to the camera position
 	Real m_shakeAngleCos;														///< the cosine of the orientation of the oscillation
 	Real m_shakeAngleSin;														///< the sine of the orientation of the oscillation
@@ -289,6 +295,9 @@ private:
 
 	Coord3D m_previousLookAtPosition;
 	Coord2D m_scrollAmount;													///< scroll speed
+	Bool m_standardHeight;													///< UA build: the height limits are those of UACamera.h now
+	Real m_springZoom, m_springZoomSpeed;						///< UA build: zoom as the smooth camera left it, and its speed per second
+	Real m_springGround, m_springGroundSpeed;				///< UA build: the same for the ground level under the pivot
 	Real m_scrollAmountCutoffSqr;										///< scroll speed at which we do not adjust height
 
 #if PRESERVE_RETAIL_SCRIPTED_CAMERA
@@ -310,8 +319,8 @@ private:
 	Real getCameraOffsetZ() const;
 	Real getDesiredHeight(Real x, Real y) const;
 	Real getDesiredZoom(Real x, Real y) const;
-	Real getMaxHeight(Real x, Real y) const;
-	Real getMaxZoom(Real x, Real y) const;
+	Real getUsualHeight(Real x, Real y) const;
+	Real getUsualZoom(Real x, Real y) const;
 	void updateCameraTransform(); ///< update the transform matrix of m_3DCamera, based on m_pos & m_angle
 	void updateCameraClipPlanes(const Matrix3D &transform);
 
@@ -352,3 +361,6 @@ private:
 	AsciiString		m_cameraSlaveObjectName;
 	AsciiString		m_cameraSlaveObjectBoneName;
 };
+
+void W3DView_uaNow( Vector3 *eye, Vector3 *at );		///< UA build: where the camera is and what it looks at
+void W3DView_uaFilm( Bool on, const Vector3& eye, const Vector3& at );		///< UA build: the camera of the finale
