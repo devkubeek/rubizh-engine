@@ -351,7 +351,6 @@ void UABoard_trench( const Object *man, Matrix3D *mtx )
 		it->second = n;
 	}
 	Step& s = it->second;
-	const Real past = now - s.last;
 	s.last = now;
 
 	Real unused;
