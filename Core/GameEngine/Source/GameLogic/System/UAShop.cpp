@@ -35,6 +35,7 @@
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/MinefieldBehavior.h"
 #include "GameLogic/Module/UpgradeModule.h"
+#include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/ObjectIter.h"
 #include "GameLogic/PartitionManager.h"
@@ -72,6 +73,8 @@ namespace
 	const size_t MOST_TREATED = 10;
 	const Real TREATED = 0.5f;
 	const Int BOT_SPARE = 2500;													///< what a bot keeps for its army
+	const Int BOT_DRONES = 2;							///< so many drones must have flown near a group before a bot arms it
+	const Int BOT_DRONEGUNS = 4, BOT_JAMGUNS = 2;		///< living men of one bot with such a gun
 	const Int BOT_FIELD_SPARE = 1000, BOT_GROUP = 3;		///< the same for help on the battlefield, and for how many troops it is worth it
 
 	enum Text
@@ -716,26 +719,39 @@ namespace
 			repair(player, need[best]);
 	}
 
-	/// a bot arms a group of its soldiers that has no gun of this kind yet, once drones have come; TRUE = it bought one
+	/// a bot arms a group of its soldiers that has no gun of this kind near, where drones keep flying, and never more than a few men; TRUE = it bought one
 	Bool botArms( Player *player, Int good )
 	{
 		if (!UADroneShot_faced(UAHud_side(player)) || UAShop_state(player, good) != UASHOP_FOR_SALE || (Int)player->getMoney()->countMoney() < UAShop_price(player, good) + BOT_FIELD_SPARE)
 			return FALSE;
-		const Int kind = good == UASHOP_JAMGUN ? UADRONESHOT_JAMGUN : UADRONESHOT_GUN;
+		const Bool jams = good == UASHOP_JAMGUN;
+		const Int kind = jams ? UADRONESHOT_JAMGUN : UADRONESHOT_GUN;
+		const Real reach = jams ? 200.0f : 110.0f;			// of the gun
+		Int armed = 0;
 		std::vector<const Object *> men;
 		for (const Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject())
 			if (obj->isKindOf(KINDOF_INFANTRY) && obj->getControllingPlayer() == player && stands(obj))
+			{
 				men.push_back(obj);
+				armed += UADroneShot_gun(obj->getID()) == kind;
+			}
+		if (armed >= (jams ? BOT_JAMGUNS : BOT_DRONEGUNS))
+			return FALSE;
 		const Object *best = nullptr;
 		Int most = BOT_GROUP;
 		for (const Object *man : men)
 		{
-			if (!UADroneShot_mayCarry(man))
+			if (!UADroneShot_mayCarry(man) || man->getAIUpdateInterface()->isMoving() || UADroneShot_visits(UAHud_side(player), *man->getPosition(), reach) < BOT_DRONES)
 				continue;
 			Int n = 0;
 			for (const Object *other : men)
-				if (sqr(other->getPosition()->x - man->getPosition()->x) + sqr(other->getPosition()->y - man->getPosition()->y) <= UASHOP_DRONEGUN_RADIUS * UASHOP_DRONEGUN_RADIUS)
-					n = UADroneShot_gun(other->getID()) == kind ? -MAX_PLAYER_COUNT * 1000 : n + 1;
+			{
+				const Real gap = sqr(other->getPosition()->x - man->getPosition()->x) + sqr(other->getPosition()->y - man->getPosition()->y);
+				if (gap <= reach * reach && UADroneShot_gun(other->getID()) == kind)
+					n = -MAX_PLAYER_COUNT * 1000;
+				else if (gap <= UASHOP_DRONEGUN_RADIUS * UASHOP_DRONEGUN_RADIUS)
+					++n;
+			}
 			if (n > most)
 			{
 				most = n;

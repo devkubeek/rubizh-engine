@@ -3,7 +3,10 @@
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#include <algorithm>
 #include <map>
+#include <set>
+#include <utility>
 #include <vector>
 
 #include "Common/AudioEventRTS.h"
@@ -49,6 +52,7 @@ namespace
 	const UnsignedInt JAMMER_HOLDS = 6;	///< frames that he keeps it on the drone before the drone falls
 	const UnsignedInt FALLS = 6 * LOGICFRAMES_PER_SECOND;	///< at the longest
 	const UnsignedInt SHOWS = LOGICFRAMES_PER_SECOND;		///< the gun stays in his hands after a shot, picture only
+	const UnsignedInt TRAIL = 15;			///< frames between two marks of where a drone flies
 	const UnsignedInt FACED = 180 * LOGICFRAMES_PER_SECOND;	///< bots arm themselves so long after the last drone of the other side
 	const UnsignedInt AGAIN = 4 * LOGICFRAMES_PER_SECOND;		///< until the same soldier or gun tries again: longer than a drone takes to fly past
 	const Int EVERY = 3;							///< frames between two looks
@@ -65,12 +69,15 @@ namespace
 	};
 	struct Tried { ObjectID who; UnsignedInt since, until; };
 	struct Fired { ObjectID drone; Int by[UADRONESHOT_GUNS]; };		///< soldiers with their own weapon, with a shotgun, with a jammer rifle
+	struct Mark { ObjectID drone; Int side; Real x, y; UnsignedInt frame; };		///< a drone flew here against this side
 	struct Falls { ObjectID drone; UnsignedInt until; };
 
 	std::vector<Burst> s_bursts;
 	std::vector<Tried> s_tried;
 	std::vector<Fired> s_fired;
 	std::map<ObjectID, Int> s_guns;				///< who carries a shotgun or a jammer rifle, until he dies
+	std::vector<Mark> s_marks;						///< where drones flew in the last minutes: bots arm themselves there
+	std::set<std::pair<ObjectID, ObjectID>> s_told;		///< self-test: armed man and drone already reported
 	std::vector<Falls> s_falls;						///< jammed drones on their way down
 	UnsignedInt s_faced[3] = {};					///< frame of the last drone that flew against this side
 	UnsignedInt s_last = 0;
@@ -153,7 +160,12 @@ namespace
 		if (drones.empty())
 			return;
 		for (const Object *drone : drones)
-			s_faced[3 - UAHud_sideOfObject(drone)] = TheGameLogic->getFrame();
+		{
+			const Int side = 3 - UAHud_sideOfObject(drone);
+			s_faced[side] = TheGameLogic->getFrame();
+			if (TheGameLogic->getFrame() % TRAIL == 0)
+				s_marks.push_back(Mark{ drone->getID(), side, drone->getPosition()->x, drone->getPosition()->y, TheGameLogic->getFrame() });
+		}
 		for (Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject())
 		{
 			const Bool isMan = obj->isKindOf(KINDOF_INFANTRY);
@@ -173,7 +185,12 @@ namespace
 					break;
 				const WeaponTemplate *weapon = weaponOf(obj, isMan);
 				if (!weapon || !ready(obj, isMan))
+				{
+					if (gun && UASelfTest_on() && s_told.insert({ obj->getID(), drone->getID() }).second)
+						fprintf(stderr, "[FPV] frame %u: %u has a gun, but %s, drone %u is %.0f away\n", TheGameLogic->getFrame(), (UnsignedInt)obj->getID(),
+							!weapon ? "no rifle" : obj->getContainedBy() ? "sits inside" : obj->getAIUpdateInterface() && obj->getAIUpdateInterface()->isMoving() ? "walks" : "is busy", (UnsignedInt)drone->getID(), sqrtf(sqr(at.x - from.x) + sqr(at.y - from.y)));
 					break;
+				}
 				Fired& fired = firedAt(drone->getID());
 				if ((isMan && fired.by[gun] >= (gun == UADRONESHOT_JAMGUN ? MOST_JAMMERS : gun ? MOST_SHOTGUNS : MOST_MEN)) || !ThePartitionManager->isClearLineOfSightTerrain(obj, from, drone, at))
 					continue;
@@ -366,6 +383,15 @@ void UADroneShot_arm( const Object *man, Int gun ) { s_guns[man->getID()] = gun;
 
 Bool UADroneShot_faced( Int side ) { return side > 0 && side < 3 && s_faced[side] && TheGameLogic->getFrame() < s_faced[side] + FACED; }
 
+Int UADroneShot_visits( Int side, const Coord3D& where, Real radius )
+{
+	std::set<ObjectID> drones;
+	for (const Mark& m : s_marks)
+		if (m.side == side && sqr(m.x - where.x) + sqr(m.y - where.y) <= radius * radius)
+			drones.insert(m.drone);
+	return (Int)drones.size();
+}
+
 Bool UADroneShot_aims( ObjectID man )
 {
 	for (const Tried& t : s_tried)
@@ -378,6 +404,8 @@ void UADroneShot_reset()
 {
 	s_guns.clear();
 	s_falls.clear();
+	s_marks.clear();
+	s_told.clear();
 	s_faced[1] = s_faced[2] = 0;
 }
 
@@ -407,6 +435,7 @@ void UADroneShot_xfer( Xfer *xfer, Bool jammers )
 	{
 		s_guns.swap(loaded);
 		s_falls.clear();
+		s_marks.clear();
 	}
 	if (!jammers)
 		return;
@@ -417,6 +446,18 @@ void UADroneShot_xfer( Xfer *xfer, Bool jammers )
 	{
 		xfer->xferObjectID(&f.drone);
 		xfer->xferUnsignedInt(&f.until);
+	}
+	Int marks = (Int)s_marks.size();
+	xfer->xferInt(&marks);
+	if (load)
+		s_marks.resize(marks, Mark{ INVALID_ID, 0, 0.0f, 0.0f, 0 });
+	for (Mark& m : s_marks)
+	{
+		xfer->xferObjectID(&m.drone);
+		xfer->xferInt(&m.side);
+		xfer->xferReal(&m.x);
+		xfer->xferReal(&m.y);
+		xfer->xferUnsignedInt(&m.frame);
 	}
 }
 
@@ -459,8 +500,11 @@ void UADroneShot_logicUpdate()
 		else
 			++i;
 	if (now % LOGICFRAMES_PER_SECOND < EVERY)
+	{
+		s_marks.erase(std::remove_if(s_marks.begin(), s_marks.end(), [now]( const Mark& m ) { return m.frame + FACED < now; }), s_marks.end());
 		for (auto it = s_guns.begin(); it != s_guns.end(); )
 			it = alive(TheGameLogic->findObjectByID(it->first)) ? std::next(it) : s_guns.erase(it);
+	}
 	look();
 }
 
