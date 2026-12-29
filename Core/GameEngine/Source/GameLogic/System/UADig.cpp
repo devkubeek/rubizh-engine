@@ -859,7 +859,7 @@ void UADig_views( std::vector<UADigView>& all )
 Real UADig_height( Real x, Real y )
 {
 	// across, from the middle: the floor, the heaps of earth pressed down by the weight, their foot
-	static const Real OFF[] = { 7.0f, 9.0f, 13.0f, 18.0f }, HIGH[] = { FLOOR, 3.0f, 3.0f, 0.0f };
+	static const Real OFF[] = { 5.2f, 7.5f, 11.5f, 16.0f }, HIGH[] = { FLOOR, 3.0f, 2.2f, 0.0f };
 	for (const Dig& d : s_digs)
 	{
 		if (d.state == GOING || !d.link.holds(x, y, OFF[3] - UADIG_HALF))
@@ -873,26 +873,58 @@ Real UADig_height( Real x, Real y )
 	return 0.0f;
 }
 
-void UADig_sink( const Object *obj, Matrix3D *mtx )
+Bool UADig_edge( const Object *obj, Real x, Real y, UADigEdge *edge )
 {
-	if (s_digs.empty() || !obj || !obj->isKindOf(KINDOF_INFANTRY) || obj->isEffectivelyDead())
-		return;
-	const Vector3 at = mtx->Get_Translation();
+	const Real NEAR = 9.5f;
+	const Dig *best = nullptr;
+	Real bestIn = -NEAR, bestOff = 0.0f, bestAlong = 0.0f;
 	for (const Dig& d : s_digs)
 	{
-		if (d.state == GOING || !d.link.holds(at.X, at.Y, 0.0f))
+		if (d.state == GOING || !d.link.holds(x, y, NEAR + UADIG_LIP - UADIG_HALF))
 			continue;
-		// everybody who is in it, whoever he is; over the last units before the edge he climbs
 		Real along;
-		const Real off = d.link.aside(at.X, at.Y, &along);
-		Real in = UADIG_HALF - off;
+		const Real off = d.link.aside(x, y, &along);
+		Real in = UADIG_LIP - off;
 		if (next(d, 0, FALSE) < 0)
 			in = min(in, along);
 		if (next(d, 1, FALSE) < 0)
 			in = min(in, d.link.length - along);
-		mtx->Set_Z_Translation(at.Z - SUNK_MAN * grownAt(d, along) * max(0.0f, min(1.0f, in / 5.0f)));
-		return;
+		if (in > bestIn)
+		{
+			best = &d;
+			bestIn = in;
+			bestOff = off;
+			bestAlong = along;
+		}
 	}
+	if (!best)
+		return FALSE;
+	const Dig& d = *best;
+	edge->in = bestIn;
+	edge->off = bestOff;
+	edge->grown = grownAt(d, max(0.0f, min(d.link.length, bestAlong)));
+	edge->his = edge->climbing = FALSE;
+	for (Int i = 0; i < UADIG_MEN; ++i)
+		if (d.men[i] == obj->getID())
+		{
+			edge->his = TRUE;
+			edge->climbing = d.out[i] > 1;
+		}
+	// across the line; he leaves it on the side where he wants to go, along the line on his own side
+	Coord2D at, way;
+	d.link.at(max(0.0f, min(1.0f, bestAlong / d.link.length)), &at, &way);
+	Coord2D out;
+	out.x = way.y;
+	out.y = -way.x;
+	const Coord3D *goal = edge->climbing && obj->getAI() ? obj->getAI()->getGoalPosition() : nullptr;
+	Real side = goal ? (goal->x - at.x) * out.x + (goal->y - at.y) * out.y : 0.0f;
+	const Real here = (x - at.x) * out.x + (y - at.y) * out.y;
+	if (fabsf(side) < UADIG_HALF)
+		side = here;
+	edge->out.x = side < 0.0f ? -out.x : out.x;
+	edge->out.y = side < 0.0f ? -out.y : out.y;
+	edge->off = side < 0.0f ? -here : here;				// as seen in this direction
+	return TRUE;
 }
 
 Bool UADig_shape( const Object *trench, UADigShape *shape )

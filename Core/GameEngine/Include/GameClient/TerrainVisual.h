@@ -263,6 +263,8 @@ public:
 		Real angle
 	) = 0;
 
+	virtual void uaRemoveProp(const Coord3D *pos, const char *model) { }		///< UA build: only the one that stands exactly there
+
 	virtual void addProp(const ThingTemplate *tt, const Coord3D *pos, Real angle) = 0;
 
 	//

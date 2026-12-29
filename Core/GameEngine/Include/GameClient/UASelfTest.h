@@ -5,6 +5,7 @@
 
 Bool UASelfTest_on();
 void UASelfTest_update();			///< once per drawn frame
+void UASelfTest_drawn();
 void UASelfTest_logic();			///< once per frame of the match, inside its update
 void UASelfTest_busy();								///< waits as long as a slower computer would draw
 extern Int UASelfTest_shot;		///< above 0: the display saves the frame it is drawing as test<number>.png

@@ -111,6 +111,7 @@ public:
 	/// Let us know that the shroud has changed.
 	void notifyShroudChanged();
 
+	void uaRemoveProp(const Coord3D *pos, const char *model);		///< UA build: only this one, exactly there
 	void removePropsForConstruction(
 		const Coord3D* pos,
 		const GeometryInfo& geom,

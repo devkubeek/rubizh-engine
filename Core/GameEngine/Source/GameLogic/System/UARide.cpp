@@ -39,6 +39,7 @@ namespace
 	const Real GROUND_SPRING = 13.0f, GROUND_DAMP = 0.8f;
 	const Real RUMBLE = 0.22f * DEG;						///< small bumps of the ground at full speed
 	const Real BUMP_SPRING = 14.0f, BUMP_DAMP = 0.45f;	///< wheels in a crater
+	const Real BELLY = 0.9f;										///< units: so far the ground may come up between the wheels before it lifts the machine
 	const Real MOST_WAY = 8.0f;									///< units in a frame: more is no driving, it was put there
 
 	Real clamped( Real x, Real most ) { return x > most ? most : x < -most ? -most : x; }
@@ -199,7 +200,44 @@ void UARide_lean( const Drawable *draw, const Object *obj, Real topSpeed, Bool o
 	}
 	spring(info->m_pitch, info->m_pitchRate, pitch, GROUND_SPRING, GROUND_DAMP);
 	spring(info->m_roll, info->m_rollRate, roll, GROUND_SPRING, GROUND_DAMP);
-	ride.lift += (clamped((front + back) * 0.5f - middle, 2.5f) - ride.lift) * 0.3f;
+	Real lift = clamped((front + back) * 0.5f - middle, 2.5f);
+	if (UARide_onWheels && lift < -BELLY)		// on the top of a bank it lies on its belly
+		lift = -BELLY;
+	ride.lift += (lift - ride.lift) * 0.3f;
+}
+
+Bool UARide_onWheels = TRUE;
+
+// The slope of the triangle under the middle says nothing about the edge of a road or a bank: there a pickup lay on its side with
+// two wheels under the ground.
+void UARide_stand( const Drawable *draw, const Object *obj, UAStand *stand )
+{
+	const Real lengthHalf = max(1.0f, obj->getGeometryInfo().getMajorRadius() * 0.7f), widthHalf = max(1.0f, obj->getGeometryInfo().getMinorRadius() * 0.8f);
+	const Coord3D *at = draw->getPosition(), *dir = draw->getUnitDirectionVector2D();
+	const PathfindLayerEnum layer = obj->getLayer();
+	const auto ground = [&]( Real along, Real left )
+	{
+		along *= lengthHalf;
+		left *= widthHalf;
+		return TheTerrainLogic->getLayerHeight(at->x + dir->x * along - dir->y * left, at->y + dir->y * along + dir->x * left, layer);
+	};
+	const Real fl = ground(1, 1), fr = ground(1, -1), rl = ground(-1, 1), rr = ground(-1, -1), middle = ground(0, 0);
+	const Real mean = (fl + fr + rl + rr) * 0.25f, nose = (fl + fr - rl - rr) * 0.25f, side = (fl + rl - fr - rr) * 0.25f;		// at the wheels, against the mean
+	stand->pitch = clamped(-WWMath::Atan2(nose, lengthHalf), 35.0f * DEG);
+	stand->roll = clamped(-WWMath::Atan2(side, widthHalf), 30.0f * DEG);
+	stand->length = lengthHalf;
+	stand->width = widthHalf;
+	for (Int i = 0; i < 2; ++i)
+		for (Int j = 0; j < 2; ++j)
+		{
+			const Real along = i ? -lengthHalf : lengthHalf, left = j ? -widthHalf : widthHalf;
+			stand->under[i][j] = (i ? (j ? rr : rl) : (j ? fr : fl)) - middle
+				+ (layer == LAYER_GROUND ? UABump_height(at->x + dir->x * along - dir->y * left, at->y + dir->y * along + dir->x * left) : 0.0f);
+		}
+	Real up = middle - mean;
+	up = max(up, max(ground(0.5f, 0) - mean - nose * 0.5f, ground(-0.5f, 0) - mean + nose * 0.5f));
+	up = max(up, max(ground(0, 1) - mean - side, ground(0, -1) - mean + side));
+	stand->lift = clamped(mean - middle + max(0.0f, up - BELLY), 6.0f);
 }
 
 void UARide_bumps( const Drawable *draw, const Object *obj, UARideLean *ride, Real *goalPitch, Real *goalRoll )

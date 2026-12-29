@@ -219,6 +219,7 @@ W3DView::W3DView()
 	m_isWireFrameEnabled = m_nextWireFrameEnabled = FALSE;
 	m_shakeOffset.x = 0.0f;
 	m_shakeOffset.y = 0.0f;
+	m_uaShakeFrom = m_shakeOffset;
 	m_shakeIntensity = 0.0f;
 	m_FXPitch = 1.0f;
 	m_freezeTimeForCameraMovement = false;
@@ -399,8 +400,8 @@ void W3DView::buildCameraPosition( Vector3& sourcePos, Vector3& targetPos )
 {
 	if (s_uaFilms)
 	{
-		sourcePos = s_uaEye + Vector3(m_shakeOffset.x, m_shakeOffset.y, 0.0f);
-		targetPos = s_uaAt + Vector3(m_shakeOffset.x, m_shakeOffset.y, 0.0f);
+		sourcePos = s_uaEye + Vector3(uaShake().x, uaShake().y, 0.0f);
+		targetPos = s_uaAt + Vector3(uaShake().x, uaShake().y, 0.0f);
 		return;
 	}
 	struct Now { const Vector3 &eye, &at; ~Now() { s_uaEye = eye; s_uaAt = at; } } now = { sourcePos, targetPos };	// where the finale begins
@@ -410,8 +411,9 @@ void W3DView::buildCameraPosition( Vector3& sourcePos, Vector3& targetPos )
 	Coord3D pos = getPosition();
 
 	// add in the camera shake, if any
-	pos.x += m_shakeOffset.x + m_uaBreath.x;
-	pos.y += m_shakeOffset.y + m_uaBreath.y;
+	const Coord2D shake = uaShake();
+	pos.x += shake.x + m_uaBreath.x;
+	pos.y += shake.y + m_uaBreath.y;
 
 	// TheSuperHackers @info The default pitch affects the look-at distance to the target.
 	// This is strange math which would need special attention when changed.
@@ -1577,8 +1579,17 @@ void W3DView::updateView()
 }
 
 // TheSuperHackers @tweak xezon 12/08/2025 The camera shaker is no longer tied to the render
-// update. The shake does sharp shakes on every fixed time step, and is not intended to have
-// linear interpolation during the render update.
+// update.
+// UA build: the whole picture leapt to the other side and stood there for four pictures of a screen of 120. It swings now, as far as before.
+Coord2D W3DView::uaShake() const
+{
+	const Real t = TheFramePacer->uaPhase(), s = t * t * (3.0f - 2.0f * t);
+	Coord2D shake;
+	shake.x = m_uaShakeFrom.x + (m_shakeOffset.x - m_uaShakeFrom.x) * s;
+	shake.y = m_uaShakeFrom.y + (m_shakeOffset.y - m_uaShakeFrom.y) * s;
+	return shake;
+}
+
 void W3DView::stepView()
 {
 	if (getSimulationRate() == 60)
@@ -1589,6 +1600,7 @@ void W3DView::stepView()
 	//
 	// Process camera shake
 	//
+	m_uaShakeFrom = m_shakeOffset;
 	if (m_shakeIntensity > 0.01f)
 	{
 		m_shakeOffset.x = m_shakeIntensity * m_shakeAngleCos;
@@ -1720,6 +1732,11 @@ void W3DView::update()
 			}
 			else
 			{	Coord3D objpos = *cameraLockObj->getPosition();
+				if (const Drawable *seen = cameraLockObj->getDrawable())		// UA build: where it is seen
+				{
+					const Coord3D shift = seen->uaShift();
+					objpos.x += shift.x; objpos.y += shift.y; objpos.z += shift.z;
+				}
 				Coord3D curpos = getPosition();
 				// don't "snap" directly to the pos, but move there smoothly.
 				Real snapThreshSqr = sqr(TheGlobalData->m_partitionCellSize);
@@ -1823,7 +1840,7 @@ void W3DView::update()
 	//
 	// Process camera shake
 	//
-	if (m_shakeIntensity > 0.01f)
+	if (m_shakeIntensity > 0.01f || m_shakeOffset.x != 0.0f || m_shakeOffset.y != 0.0f || m_uaShakeFrom.x != 0.0f || m_uaShakeFrom.y != 0.0f)
 	{
 		m_recalcCamera = true;
 	}

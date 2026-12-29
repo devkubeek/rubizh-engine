@@ -35,6 +35,7 @@
 #include "Common/Xfer.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/GameClient.h"
+#include "Common/FramePacer.h"
 #include "GameLogic/GameLogic.h"
 #include "W3DDevice/GameClient/W3DDisplay.h"
 #include "W3DDevice/GameClient/Module/W3DTracerDraw.h"
@@ -133,11 +134,14 @@ void W3DTracerDraw::doDrawModule(const Matrix3D* transformMtx)
 
 	}
 
+	// UA build: speed and end are counted in frames of the logic, so a picture takes its share of one
+	const Real step = FramePacer::UA_Smooth ? TheFramePacer->getActualLogicTimeScaleOverFpsRatio() : 1.0f;
+
 	UnsignedInt expDate = getDrawable()->getExpirationDate();
 	if (expDate != 0)
 	{
 		Real decay = m_opacity / (expDate - TheGameLogic->getFrame());
-		m_opacity -= decay;
+		m_opacity -= decay * step;
 		m_theTracer->Set_Opacity( m_opacity );
 	}
 
@@ -145,7 +149,7 @@ void W3DTracerDraw::doDrawModule(const Matrix3D* transformMtx)
 	if (m_speedInDistPerFrame != 0.0f)
 	{
 		Matrix3D pos = m_theTracer->Get_Transform();
-		pos.Translate( Vector3( m_speedInDistPerFrame, 0.0f, 0.0 ) );
+		pos.Translate( Vector3( m_speedInDistPerFrame * step, 0.0f, 0.0 ) );
 		m_theTracer->Set_Transform( pos );
 	}
 

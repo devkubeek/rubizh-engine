@@ -71,6 +71,7 @@
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/Weapon.h"
 #include "GameLogic/UABlast.h"
+#include "GameLogic/UABreak.h"
 #include "GameLogic/UABlackout.h"
 #include "GameLogic/UAJammer.h"
 #include "GameClient/UAWatch.h"
@@ -1427,6 +1428,7 @@ void WeaponTemplate::dealDamageInternal(ObjectID sourceID, ObjectID victimID, co
 		Real primaryRadiusSqr = sqr(primaryRadius);
 		Real radius = max(primaryRadius, secondaryRadius);
 		const UABlastHere uaBlast(pos, radius, primaryDamage, damageType, deathType);		// UA build: men who are hit now fly away from here
+		UABreak_blast(pos, radius, primaryDamage, damageType);		// UA build: fences and hay
 		if (radius > 0.0f)
 		{
 			iter = ThePartitionManager->iterateObjectsInRange(pos, radius, DAMAGE_RANGE_CALC_TYPE);

@@ -55,6 +55,7 @@
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/PartitionManager.h"
+#include "GameLogic/UABoard.h"
 #include "GameLogic/UADoorway.h"
 #include "GameLogic/Weapon.h"
 
@@ -359,6 +360,8 @@ void OpenContain::addToContain( Object *rider )
 		return;
 
 	}
+
+	UABoard_enters(rider, getObject());		// UA build: he runs to the door, the carrier waits for it
 
 	// Which list to physically add to needs to be overridable
 	addToContainList(rider);
@@ -1072,6 +1075,7 @@ void OpenContain::exitObjectViaDoor( Object *exitObj, ExitDoorType exitDoor )
 		me->getSingleLogicalBonePosition( startBone.str(), &startPosition, nullptr );
 		me->getSingleLogicalBonePosition( endBone.str(), &endPosition, nullptr );
 
+		UABoard_place(me, getContainCount(), &startPosition, &endPosition);		// UA build
 		//startPosition.x = startPosition.y = 0;
 		Real exitAngle = me->getOrientation();
 		PhysicsBehavior *physics = exitObj->getPhysics();

@@ -179,21 +179,26 @@ void UALaneCover_logicUpdate()
 		if (!kinds[i])
 			return;
 	}
-	const Object *before = nullptr;						// a saved game has them already: two and two make a place
+	std::vector<Coord3D> alone;									// a saved game has them already, some in ruins (UABreak.cpp): the two that stand together make a place
 	for (const Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject())
-		if (obj->getTemplate()->getName().startsWith("UA_Lane"))
+	{
+		const AsciiString& name = obj->getTemplate()->getName();
+		if (!name.startsWith("UA_Lane") && name != "UA_Ruin7" && name != "UA_Ruin8")
+			continue;
+		Coord3D at = *obj->getPosition();
+		size_t i = 0;
+		while (i < alone.size() && flat2(alone[i], at) > sqr(3.0f * APART))
+			++i;
+		if (i == alone.size())
 		{
-			if (before)
-			{
-				Coord3D at = *obj->getPosition();
-				at.x = 0.5f * (at.x + before->getPosition()->x);
-				at.y = 0.5f * (at.y + before->getPosition()->y);
-				s_places.push_back(at);
-				before = nullptr;
-			}
-			else
-				before = obj;
+			alone.push_back(at);
+			continue;
 		}
+		at.x = 0.5f * (at.x + alone[i].x);
+		at.y = 0.5f * (at.y + alone[i].y);
+		s_places.push_back(at);
+		alone.erase(alone.begin() + i);
+	}
 	if (s_places.empty())
 		build(kinds);
 }

@@ -68,6 +68,8 @@
 #include "GameLogic/UABlast.h"
 #include "GameLogic/UACover.h"
 #include "GameLogic/UAHide.h"
+#include "GameLogic/UAAmbush.h"
+#include "GameLogic/UABreak.h"
 #include "GameLogic/UALaneCover.h"
 #include "GameLogic/UATactics.h"
 #include "GameLogic/UARescue.h"
@@ -161,8 +163,10 @@ void UAWeather_logicUpdate()
 	UA_PART(UAGunField_logicUpdate);
 	UA_PART(UADig_logicUpdate);
 	UA_PART(UALaneCover_logicUpdate);
+	UA_PART(UABreak_logicUpdate);
 	UA_PART(UACover_logicUpdate);
 	UA_PART(UAHide_logicUpdate);
+	UA_PART(UAAmbush_logicUpdate);
 	UA_PART(UATactics_logicUpdate);
 	UA_PART(UARescue_logicUpdate);
 	UA_PART(UATourniquet_logicUpdate);

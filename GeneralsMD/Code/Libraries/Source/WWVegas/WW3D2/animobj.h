@@ -125,6 +125,7 @@ public:
 	}
 	/// UA build: arms and head do something else than the legs; feet on the ground: see HTreeClass
 	void								UA_Layer(HAnimClass * motion,float frame,float share) { if (HTree) HTree->UA_Layer(motion,frame,share); }
+	void								UA_Sway(float roll) { if (HTree) HTree->UA_Sway(roll); }
 	void								UA_Ground(const Matrix3D * upright,const Vector2 & slope) { if (HTree) HTree->UA_Ground(upright,slope); }
 
 protected:

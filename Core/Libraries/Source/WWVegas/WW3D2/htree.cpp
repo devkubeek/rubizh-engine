@@ -494,6 +494,29 @@ void HTreeClass::UA_Ground(const Matrix3D * upright,const Vector2 & slope)
 	UASlope = slope;
 }
 
+// Everything above the hips turns as one piece about the line to the front through the lower spine
+void HTreeClass::UA_Lean_Out(const Matrix3D & root)
+{
+	const int low = Pivot[UAChest].Parent != nullptr ? Pivot[UAChest].Parent->Index : 0;
+	if (low == 0 || UAWeapon <= UAChest || UAUpper == nullptr)
+		return;
+	const Vector3 about = Pivot[low].Transform.Get_Translation();
+	const Matrix3D by(root.Get_X_Vector(),-UASwayRoll);
+	for (int i = low; i < NumPivots; i++)
+	{
+		int up = i;
+		while (up > low && up != UAWeapon)
+			up = Pivot[up].Parent->Index;
+		if (up != low && up != UAWeapon)
+			continue;
+		const Vector3 at = Pivot[i].Transform.Get_Translation() - about;
+		Matrix3D old = Pivot[i].Transform;
+		old.Set_Translation(Vector3(0,0,0));
+		Matrix3D::Multiply(by,old,&Pivot[i].Transform);
+		Pivot[i].Transform.Set_Translation(about + by.Rotate_Vector(at));
+	}
+}
+
 // Who stops in the middle of a stride has both feet in the air for a moment, but nothing carries him any more: he comes down on the lower one
 void HTreeClass::UA_Come_Down(const Matrix3D & root)
 {
@@ -846,6 +869,8 @@ void HTreeClass::Anim_Update(const Matrix3D & root,HAnimClass * motion,float fra
 		}
 	}
 
+	if (ua_remember && UASwayRoll != 0.0f && !UAGives)
+		UA_Lean_Out(root);
 	if (ua_remember && UAGrounded && !UAGives)
 	{
 		if (UASettles && UAFlowLength != 0)

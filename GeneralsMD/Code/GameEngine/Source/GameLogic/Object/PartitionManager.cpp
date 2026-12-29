@@ -80,6 +80,8 @@
 #include "GameLogic/GhostObject.h"
 #include "GameLogic/UADroneShot.h"
 #include "GameLogic/UATourniquet.h"
+#include "GameLogic/UAAmbush.h"
+#include "GameLogic/UATactics.h"
 
 #include "GameClient/Line2D.h"
 #include "GameClient/ControlBar.h"
@@ -4177,6 +4179,7 @@ struct SightPass
 	const Coord3D *from;
 	Int eye, cellX, cellY;
 	Int closed;
+	Int clear;							///< who lies in ambush looks out between the branches
 };
 
 //-----------------------------------------------------------------------------
@@ -4198,7 +4201,7 @@ void hLineSight(Int x1, Int x2, Int y, void *passVoid)
 			const Real size = pm->m_cellSize;
 			// one always sees what stands next to him
 			if ((abs(x - pass->cellX) <= 1 && abs(y - pass->cellY) <= 1) || UASight_square(pass->from, pass->eye,
-				pm->m_worldExtents.lo.x + (x + 0.5f) * size, pm->m_worldExtents.lo.y + (y + 0.5f) * size, size))
+				pm->m_worldExtents.lo.x + (x + 0.5f) * size, pm->m_worldExtents.lo.y + (y + 0.5f) * size, size, pass->clear))
 				word |= bit;
 			else
 				++pass->closed;
@@ -4221,7 +4224,7 @@ static void sightForPlayers( DiscreteCircle& circle, PlayerMaskType playerMask, 
 	for( Int i = ThePlayerList->getPlayerCount() - 1; i >= 0; i-- )
 		if( BitIsSet( playerMask, ThePlayerList->getNthPlayer( i )->getPlayerMask() ) )
 		{
-			SightPass pass = { i, d, bits, 0, nullptr, 0, 0, 0, 0 };
+			SightPass pass = { i, d, bits, 0, nullptr, 0, 0, 0, 0, 0 };
 			circle.drawCircle( hLineSight, &pass );
 		}
 }
@@ -4233,7 +4236,7 @@ void PartitionManager::doSight( const Object *viewer, const Coord3D *from, Real 
 	Int x, y;
 	worldToCell(from->x, from->y, &x, &y);
 	DiscreteCircle circle(x, y, max(1, worldToCellDist(radius)));
-	SightPass find = { -1, 0, seen, 0, from, UASight_eye(viewer), x, y, 0 };
+	SightPass find = { -1, 0, seen, 0, from, UASight_eye(viewer), x, y, 0, UAAmbush_lane(viewer) };
 	const auto start = std::chrono::steady_clock::now();		// only for the self-test
 	circle.drawCircle(hLineSight, &find);
 	UASight_count(find.next, find.closed, std::chrono::duration<Real, std::milli>(std::chrono::steady_clock::now() - start).count());
@@ -4795,13 +4798,14 @@ static Int legacyFastFloatCeil( Real value )
 	* 4: UA build: soldiers with a tourniquet
 	* 5: UA build: soldiers with a shotgun against drones
 	* 6: UA build: jammer rifles and falling drones
+	* 7: UA build: machines in ambush and the tactics of the infantry
 	*/
 // ------------------------------------------------------------------------------------------------
 void PartitionManager::xfer( Xfer *xfer )
 {
 
 	// version
-	XferVersion currentVersion = 6;
+	XferVersion currentVersion = 7;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 	if( version >= 3 )
@@ -4810,6 +4814,11 @@ void PartitionManager::xfer( Xfer *xfer )
 		UATourniquet_xfer( xfer );
 	if( version >= 5 )
 		UADroneShot_xfer( xfer, version >= 6 );
+	if( version >= 7 )
+	{
+		UAAmbush_xfer( xfer );
+		UATactics_xfer( xfer );
+	}
 
 	// cell size information
 	Real cellSize = m_cellSize;

@@ -30,6 +30,7 @@
 #include "GameClient/GameClient.h"
 #include "GameClient/Color.h"
 #include "GameClient/UAWeather.h"
+#include "GameLogic/Object.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/TerrainLogic.h"
 #include "Common/FramePacer.h"
@@ -276,7 +277,7 @@ namespace
 		{
 			Real gone = trail->left;
 			for (; gone < length; gone += k.step)
-				puff(k, trail->last + way * (gone / length), now);
+				puff(k, trail->last + way * (gone / length), now + (FramePacer::UA_Smooth ? (UnsignedInt)(gone / length * 1000.0f / 30.0f) : 0));		// the missile is drawn on its way, not before it is there
 			trail->left = gone - length;
 		}
 		trail->last = at;
@@ -718,6 +719,18 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 				uaBulk = max(uaBulk, 0.8f * WWMath::Fabs(p->getPosition()->z - uaHeart.Z) + 0.35f * p->getSize());
 			uaSunDirection(&uaSunny);
 		}
+		// UA build: what a machine or a rocket gives off is born where it is for the match, but it is drawn on its way there
+		Vector3 uaRides(0.0f, 0.0f, 0.0f);
+		if (FramePacer::UA_Smooth && (sys->getAttachedObject() != INVALID_ID || sys->getAttachedDrawable() != INVALID_DRAWABLE_ID))
+		{
+			const Object *of = sys->getAttachedObject() != INVALID_ID ? TheGameLogic->findObjectByID(sys->getAttachedObject()) : nullptr;
+			const Drawable *seen = of ? of->getDrawable() : TheGameClient->findDrawableByID(sys->getAttachedDrawable());
+			if (seen)
+			{
+				const Coord3D shift = seen->uaShift();
+				uaRides.Set(shift.x, shift.y, shift.z);
+			}
+		}
 		//set-up all the per-particle
 		for (Particle *p = sys->getFirstParticle(); p; p = p->m_systemNext)
 		{
@@ -735,6 +748,8 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 			posArray[pointCount].X = pos->x;
 			posArray[pointCount].Y = pos->y;
 			posArray[pointCount].Z = pos->z;
+			if (p->getElapsedFrames() == 0)
+				posArray[pointCount] += uaRides;
 
 			sizeArray[pointCount] = psize;
 
@@ -961,12 +976,13 @@ void W3DParticleSystemManager::drawTrails(RenderInfoClass& rinfo, const RGBColor
 	Bool any = FALSE;
 	for (const UAPuff &p : s_puffs)
 	{
-		if (p.own && now < p.born && p.born - now < 1000u)
+		const Real ahead = now < p.born && p.born - now < 1000u ? (p.born - now) * 0.001f : 0.0f;
+		if (ahead > 0.0f && (p.own || ahead > phase))
 		{
 			any = TRUE;		// not yet
 			continue;
 		}
-		const Real age = now >= p.born ? (now - p.born) * 0.001f + phase : p.life;	// (another match begins at 0 again)
+		const Real age = ahead > 0.0f ? phase - ahead : now >= p.born ? (now - p.born) * 0.001f + phase : p.life;	// (another match begins at 0 again)
 		if (age >= p.life)
 			continue;
 		any = TRUE;

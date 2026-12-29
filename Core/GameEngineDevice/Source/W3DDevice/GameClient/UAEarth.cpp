@@ -24,7 +24,7 @@ namespace
 	/// a piece of fire that cools to smoke. hot: seconds until it is only smoke; begins: 0 burning .. 3 cold; drag: how soon the air stops it
 	struct Cloud { float from[3], speed[3], born, life, hot, begins, size, grows, drag, rises, thick, tint[3], roll, turns; int kind; bool other; float heart[3], reach; bool plain; float young; };	///< heart, reach: of the whole cloud, for its lit and its dark side; plain: old smoke of rockets; young: how dark it still is at first, 1 = as it stays
 	struct Glare { float at[3], born, size, core; };	///< core: so long the middle of the fire stays blinding
-	struct Clod { float from[3], speed[3], born, lands, rest, big, turn, axis, shade; int kind; };	///< kind: 0 earth, 1 stone
+	struct Clod { float from[3], speed[3], born, lands, rest, big, turn, axis, shade; int kind; float thin = 1.0f; };	///< kind: 0 earth, 1 stone, 2 wood, 3 straw; thin: its thickness against its length
 	struct Spark { float from[3], speed[3], born, life; };
 	struct Splash { float middle[3], born, pit; struct { float in[3], left[3], right[3], tip[3]; float strong; } wedge[WEDGES]; };
 
@@ -829,6 +829,8 @@ void UAShot_launch( const float from[3], const float along[3], float ground, flo
 
 void UAShot_hit( int kind, const float at[3], const float n[3], float seconds, unsigned int on, const float local[3], const float localNormal[3] )
 {
+	const bool marked = (kind & UAHIT_NO_MARK) == 0;
+	kind &= ~UAHIT_NO_MARK;
 	if (kind == UAHIT_ARMOUR)
 		for (int i = 0, many = 3 + (int)(4 * chance()); i < many; ++i)
 		{
@@ -836,10 +838,11 @@ void UAShot_hit( int kind, const float at[3], const float n[3], float seconds, u
 			const Spark s = { { at[0], at[1], at[2] }, { (n[0] + between(-0.9f, 0.9f)) * v, (n[1] + between(-0.9f, 0.9f)) * v, (n[2] + between(-0.2f, 1.0f)) * v }, seconds, between(0.12f, 0.38f) };
 			keep(s_sparks, s_nextSpark, SPARKS, s);
 		}
-	if (kind == UAHIT_WALL)
-		for (int i = 0; i < 3; ++i)
+	const bool wood = kind == UAHIT_WOOD, straw = kind == UAHIT_STRAW;
+	if (kind == UAHIT_WALL || wood || straw)
+		for (int i = 0, many = straw ? 6 : 5; i < many; ++i)
 		{
-			const float v = between(8.0f, 24.0f);
+			const float v = straw ? between(5.0f, 16.0f) : between(8.0f, 26.0f);
 			Clod c;
 			for (int j = 0; j < 3; ++j)
 			{
@@ -852,7 +855,12 @@ void UAShot_hit( int kind, const float at[3], const float n[3], float seconds, u
 			c.lands = (c.speed[2] + sqrtf(c.speed[2] * c.speed[2] + 2.0f * FALL * down)) / FALL;
 			c.lands = std::max(0.05f, c.lands);
 			c.rest = at[2] - down;
-			c.big = between(0.14f, 0.30f); c.turn = between(-14.0f, 14.0f); c.axis = between(0.0f, 6.2832f); c.shade = between(0.7f, 1.2f); c.kind = 1;
+			c.big = between(0.20f, 0.42f); c.turn = between(-14.0f, 14.0f); c.axis = between(0.0f, 6.2832f); c.shade = between(0.7f, 1.2f); c.kind = wood ? 2 : straw ? 3 : 1;
+			if (wood || straw)
+			{
+				c.big = straw ? between(0.35f, 0.65f) : between(0.30f, 0.75f);
+				c.thin = straw ? 0.10f : 0.22f;
+			}
 			keep(s_clods, s_nextClod, CLODS, c);
 		}
 	if (kind == UAHIT_EARTH || kind == UAHIT_WATER)
@@ -873,11 +881,12 @@ void UAShot_hit( int kind, const float at[3], const float n[3], float seconds, u
 		}
 		keep(s_blasts, s_nextBlast, BLASTS, b);
 	}
-	if (kind != UAHIT_WATER && kind != UAHIT_ARMOUR && chance() < 0.75f)
+	if (kind != UAHIT_WATER && kind != UAHIT_ARMOUR && (kind == UAHIT_WALL || wood || straw || chance() < 0.75f))
 	{
 		const float drift[3] = { n[0] * 7.0f, n[1] * 7.0f, n[2] * 5.0f + 1.0f };
-		static const float DUST[3] = { 0.73f, 0.67f, 0.58f }, PLASTER[3] = { 0.82f, 0.79f, 0.74f };
-		UAPuff_add(at, drift, kind == UAHIT_WALL ? PLASTER : DUST, between(0.6f, 1.3f), 1.1f, between(2.6f, 4.6f), between(0.32f, 0.50f), 0.0f);
+		static const float DUST[3] = { 0.73f, 0.67f, 0.58f }, PLASTER[3] = { 0.98f, 0.95f, 0.90f }, WOOD[3] = { 0.62f, 0.54f, 0.44f }, CHAFF[3] = { 0.98f, 0.87f, 0.60f };
+		const bool solid = kind == UAHIT_WALL || wood || straw;
+		UAPuff_add(at, drift, wood ? WOOD : straw ? CHAFF : kind == UAHIT_WALL ? PLASTER : DUST, solid ? between(0.8f, 1.5f) : between(0.6f, 1.3f), solid ? 2.6f : 1.1f, solid ? between(6.0f, 9.0f) : between(2.6f, 4.6f), wood ? between(0.45f, 0.65f) : solid ? between(0.70f, 0.95f) : between(0.32f, 0.50f), 0.0f);
 	}
 	if (kind == UAHIT_WATER)
 	{
@@ -885,7 +894,7 @@ void UAShot_hit( int kind, const float at[3], const float n[3], float seconds, u
 		const float up[3] = { 0.0f, 0.0f, between(5.0f, 9.0f) };
 		UAPuff_add(at, up, SPRAY, between(0.5f, 0.9f), 1.0f, between(2.0f, 3.2f), between(0.30f, 0.45f), 0.0f);
 	}
-	if (kind == UAHIT_WATER || kind == UAHIT_FLESH)
+	if (kind == UAHIT_WATER || kind == UAHIT_FLESH || straw || !marked)
 		return;
 	Mark m;
 	for (int j = 0; j < 3; ++j)
@@ -895,10 +904,52 @@ void UAShot_hit( int kind, const float at[3], const float n[3], float seconds, u
 	}
 	m.on = on;
 	m.born = seconds;
-	m.kind = kind == UAHIT_ARMOUR ? 1 : kind == UAHIT_WALL ? 2 : 0;
+	m.kind = kind == UAHIT_ARMOUR ? 1 : kind == UAHIT_WALL || wood ? 2 : 0;
 	m.stays = m.kind == 1 ? between(7.0f, 11.0f) : between(22.0f, 34.0f);
 	m.big = m.kind == 1 ? between(0.30f, 0.46f) : m.kind == 2 ? between(0.55f, 0.95f) : between(0.7f, 1.2f);
 	keep(s_marks, s_nextMark, MARKS, m);
+}
+
+void UAEarth_burst( bool straw, const float at[3], float angle, const float half[2], float height, const float blast[3], float seconds, UAEarthGround ground )
+{
+	const float ca = cosf(angle), sa = sinf(angle);
+	const float area = half[0] * half[1], length = std::max(half[0], half[1]);
+	const int pieces = straw ? 170 : 34 + (int)(3.0f * length);
+	for (int i = 0; i < pieces; ++i)
+	{
+		const float u = between(-1.0f, 1.0f) * half[0], v = between(-1.0f, 1.0f) * half[1];
+		Clod c;
+		c.from[0] = at[0] + ca * u - sa * v;
+		c.from[1] = at[1] + sa * u + ca * v;
+		c.from[2] = at[2] + between(0.15f, 1.0f) * height;
+		float away[2] = { c.from[0] - blast[0], c.from[1] - blast[1] };
+		const float far_ = std::max(4.0f, sqrtf(away[0] * away[0] + away[1] * away[1]));
+		const float push = (straw ? between(14.0f, 70.0f) : between(24.0f, 92.0f)) * std::min(1.0f, 16.0f / far_ + 0.25f);
+		c.speed[0] = away[0] / far_ * push + between(-9.0f, 9.0f);
+		c.speed[1] = away[1] / far_ * push + between(-9.0f, 9.0f);
+		c.speed[2] = straw ? between(16.0f, 62.0f) : between(20.0f, 68.0f);
+		c.born = seconds + between(0.0f, 0.05f);
+		float flies = 2.0f * c.speed[2] / FALL;
+		for (int j = 0; j < 2; ++j)			// where it comes down the ground may be higher or lower
+		{
+			c.rest = ground(c.from[0] + c.speed[0] * flies, c.from[1] + c.speed[1] * flies);
+			flies = (c.speed[2] + sqrtf(std::max(0.0f, c.speed[2] * c.speed[2] + 2.0f * FALL * (c.from[2] - c.rest)))) / FALL;
+		}
+		c.lands = std::max(0.05f, flies);
+		const bool plank = !straw && i % 3 == 0;
+		c.big = straw ? between(0.6f, 1.6f) : plank ? between(1.8f, 3.6f) : between(0.5f, 1.4f);
+		c.thin = straw ? between(0.12f, 0.26f) : plank ? 0.16f : 0.24f;
+		c.turn = between(-13.0f, 13.0f); c.axis = between(0.0f, 6.2832f); c.shade = between(0.65f, 1.25f); c.kind = straw ? 3 : 2;
+		keep(s_clods, s_nextClod, CLODS, c);
+	}
+	static const float CHAFF[3] = { 0.78f, 0.67f, 0.43f }, DUST[3] = { 0.62f, 0.56f, 0.48f };
+	for (int i = 0, n = straw ? 9 + (int)(area / 30.0f) : 3 + (int)(length / 4.0f); i < n; ++i)
+	{
+		const float u = between(-1.0f, 1.0f) * half[0], v = between(-1.0f, 1.0f) * half[1];
+		const float from[3] = { at[0] + ca * u - sa * v, at[1] + sa * u + ca * v, at[2] + between(0.2f, 0.9f) * height };
+		const float drift[3] = { between(-9.0f, 9.0f), between(-9.0f, 9.0f), between(3.0f, 12.0f) };
+		UAPuff_add(from, drift, straw ? CHAFF : DUST, straw ? between(1.4f, 3.2f) : between(0.9f, 1.8f), between(2.0f, 3.6f), straw ? between(5.0f, 9.0f) : between(4.0f, 7.0f), straw ? between(0.38f, 0.60f) : between(0.24f, 0.38f), 0.0f);
+	}
 }
 
 void UAEarth_draw( const UARingsLook &k, float now, const float sun[3], float night, float rain )
@@ -1039,7 +1090,7 @@ void UAEarth_draw( const UARingsLook &k, float now, const float sun[3], float ni
 		}
 	}
 
-	static const float CLOD[2][3] = { { 0.160f, 0.138f, 0.117f }, { 0.46f, 0.44f, 0.41f } };
+	static const float CLOD[4][3] = { { 0.160f, 0.138f, 0.117f }, { 0.46f, 0.44f, 0.41f }, { 0.36f, 0.27f, 0.19f }, { 0.56f, 0.44f, 0.20f } };
 	for (const Clod &c : s_clods)
 	{
 		const float age = now - c.born;
@@ -1052,12 +1103,13 @@ void UAEarth_draw( const UARingsLook &k, float now, const float sun[3], float ni
 			continue;
 		// a crooked lump with eight sides, turned round one axis on the ground
 		const float a = c.turn * t + c.axis, ca = cosf(a), sa = sinf(a), cx = cosf(c.axis), sx = sinf(c.axis), odd = 0.75f + 0.25f * c.shade;
+		const float pitch = rests ? 0.05f : 0.8f * sinf(0.6f * a);		// a long piece tumbles over its ends, on the ground it lies flat
 		static const float SHAPE[6][3] = { { 0.95f, 0.12f, -0.10f }, { 0.15f, 0.80f, 0.12f }, { -0.80f, 0.10f, 0.05f }, { -0.10f, -0.72f, -0.12f }, { 0.12f, -0.08f, 0.66f }, { -0.05f, 0.14f, -0.58f } };
 		static const int FACE[8][3] = { { 0, 1, 4 }, { 1, 2, 4 }, { 2, 3, 4 }, { 3, 0, 4 }, { 1, 0, 5 }, { 2, 1, 5 }, { 3, 2, 5 }, { 0, 3, 5 } };
 		float p[6][3];
 		for (int i = 0; i < 6; ++i)
 		{
-			const float u = SHAPE[i][0] * odd, v = SHAPE[i][1] * ca - SHAPE[i][2] * sa, w = SHAPE[i][1] * sa + SHAPE[i][2] * ca;
+			const float u = SHAPE[i][0] * odd, v = (SHAPE[i][1] * ca - SHAPE[i][2] * sa) * c.thin, w = (SHAPE[i][1] * sa + SHAPE[i][2] * ca) * c.thin + (c.thin < 1.0f ? u * pitch : 0.0f);
 			p[i][0] = at[0] + (u * cx - v * sx) * size; p[i][1] = at[1] + (u * sx + v * cx) * size; p[i][2] = at[2] + w * size;
 		}
 		for (const int *f : FACE)

@@ -151,7 +151,7 @@ static Real calcDist(const Coord3D& src, const Coord3D& dst)
 }
 
 //-------------------------------------------------------------------------------------------------
-UAShots g_uaShots = { nullptr, nullptr, nullptr };
+UAShots g_uaShots = { nullptr, nullptr, nullptr, nullptr };
 static const FXList *s_uaPlaying = nullptr;
 struct UAPlaying
 {

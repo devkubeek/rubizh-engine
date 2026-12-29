@@ -33,8 +33,11 @@ struct UAEarthLight { float at[3], reach, power, age; };
 int UAEarth_lights( UAEarthLight *out, int most, float seconds );
 
 /// where a bullet ends. ways: the normal of the face; 'on' = the thing it hit, for a mark that goes with it (0: stands still)
-enum UAHitKind { UAHIT_EARTH, UAHIT_ARMOUR, UAHIT_WALL, UAHIT_WATER, UAHIT_FLESH };
+enum UAHitKind { UAHIT_EARTH, UAHIT_ARMOUR, UAHIT_WALL, UAHIT_WATER, UAHIT_FLESH, UAHIT_WOOD, UAHIT_STRAW,
+	UAHIT_NO_MARK = 16 };	// added to a kind: dust and splinters only, where the true surface isn't known
 void UAShot_hit( int kind, const float at[3], const float normal[3], float seconds, unsigned int on, const float local[3], const float localNormal[3] );
+/// a fence or hay flies apart: planks and splinters or stalks and chaff, away from the blast. half: of its box, turned by angle
+void UAEarth_burst( bool straw, const float at[3], float angle, const float half[2], float height, const float blast[3], float seconds, UAEarthGround ground );
 /// tracer and flash; far things get fewer pieces
 void UAShot_fly( const float from[3], const float to[3], const float colour[3], bool shown, float seconds, float flight );
 /// a missile leaves its tube or rail: along = the way it flies

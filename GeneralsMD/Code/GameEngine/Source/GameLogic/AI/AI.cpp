@@ -38,6 +38,7 @@
 #include "Common/Xfer.h"
 #include "Common/XferCRC.h"
 
+#include "GameLogic/UAAmbush.h"
 #include "GameLogic/AI.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/Module/AIUpdate.h"
@@ -694,6 +695,23 @@ Object *AI::findClosestEnemy( const Object *me, Real range, UnsignedInt qualifie
 	}
 
 	filters[numFilters] = nullptr;
+
+	// UA build: a machine in ambush waits for machines, soldiers come second
+	if (UAAmbush_picks(me) && numFilters + 1 < (Int)ARRAY_SIZE(filters))
+	{
+		struct FilterMachine : public PartitionFilter
+		{
+			virtual Bool allow(Object *other) override { return other->isKindOf(KINDOF_VEHICLE); }
+#if defined(RTS_DEBUG)
+			virtual const char* debugGetName() override { return "FilterMachine"; }
+#endif
+		} filterMachine;
+		filters[numFilters] = &filterMachine;
+		filters[numFilters + 1] = nullptr;
+		if (Object *machine = ThePartitionManager->getClosestObject( me, range, FROM_BOUNDINGSPHERE_2D, filters ))
+			return machine;
+		filters[numFilters] = nullptr;
+	}
 
 	// UA build: the Ukrainian FPV operator looks for soldiers first, for machines only with the charge against armour, never for a building.
 	// What the player orders is another matter.

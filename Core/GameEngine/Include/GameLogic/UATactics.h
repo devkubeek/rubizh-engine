@@ -17,12 +17,14 @@
 class AIGroup;
 class Object;
 class Player;
+class Xfer;
 
 enum UATactic { UATACTIC_NONE = -1, UATACTIC_HOLD, UATACTIC_CAREFUL, UATACTIC_ASSAULT, UATACTIC_KINDS };
 enum { UATACTIC_ORDER = 1080 };											///< number of the good in MSG_UA_SHOP, plus the kind, see UAShop.h
 
 // ---- game logic
 void UATactics_logicUpdate();
+void UATactics_xfer( Xfer *xfer );
 /// at = the place, target may be INVALID_ID; side: 0 = the squad chooses, 1 = round the left, -1 = round the right as seen from the squad
 void UATactics_order( Player *player, AIGroup *group, Int kind, ObjectID target, const Coord3D& at, Int side );
 Real UATactics_reach( const Object *obj, Real range );		///< how far he looks for a target by himself

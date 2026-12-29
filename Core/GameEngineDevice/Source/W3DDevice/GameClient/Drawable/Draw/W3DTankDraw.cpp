@@ -211,7 +211,11 @@ void W3DTankDraw::doDrawModule(const Matrix3D* transformMtx)
 	// TheSuperHackers @tweak Update the draw on every WW Sync only.
 	// All calculations are originally catered to a 30 fps logic step.
 	if (WW3D::Get_Sync_Frame_Time() == 0)
+	{
+		if (getRenderObject() == m_prevRenderObj)
+			m_tracks.show();		// UA build: between two of them the tracks run on
 		return;
+	}
 
 	const Real DEBRIS_THRESHOLD = 0.00001f;
 
@@ -270,6 +274,7 @@ void W3DTankDraw::doDrawModule(const Matrix3D* transformMtx)
 	}
 
 	m_tracks.drive(obj);
+	m_tracks.show();
 }
 
 // ------------------------------------------------------------------------------------------------

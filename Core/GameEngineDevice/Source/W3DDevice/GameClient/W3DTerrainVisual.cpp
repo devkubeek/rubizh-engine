@@ -1079,6 +1079,12 @@ void W3DTerrainVisual::removeBibHighlighting()
 
 // ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------
+void W3DTerrainVisual::uaRemoveProp(const Coord3D *pos, const char *model)
+{
+	if (m_terrainRenderObject)
+		m_terrainRenderObject->uaRemoveProp(pos, model);
+}
+
 void W3DTerrainVisual::removeTreesAndPropsForConstruction(const Coord3D* pos,
 																				const GeometryInfo& geom,
 																				Real angle)

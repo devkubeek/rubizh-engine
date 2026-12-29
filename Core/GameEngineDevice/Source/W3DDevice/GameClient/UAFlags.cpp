@@ -292,7 +292,7 @@ void UAFlags_draw( CameraClass &camera )
 		state = init() ? 1 : -1;
 	if (state < 0)
 		return;
-	const unsigned int frame = TheGameLogic->getFrame(), now = WW3D::Get_Sync_Time();
+	const unsigned int frame = TheGameLogic->getFrame(), now = WW3D::Get_Logic_Time_Milliseconds();
 	if (frame < s_frame)
 		memset(s_flags, 0, sizeof(s_flags));		// a new match
 	// the work goes by the clock of the match: it stands in a pause and runs with a fast replay

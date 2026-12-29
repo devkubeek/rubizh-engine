@@ -106,6 +106,8 @@ protected:
 	enum { DustEffect, DirtEffect, PowerslideEffect };
 	ParticleSystemID m_truckEffectIDs[3];
 
+	UAGear					m_uaGear;					///< UA build: wheels between two steps of the match
+	void						uaShowGear();
 	Real						m_wheelRadius;		///< UA build: of the wheels of this model, 0 if it has none
 	Real						m_frontWheelRotation;
 	Real						m_rearWheelRotation;

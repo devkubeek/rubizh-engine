@@ -44,6 +44,7 @@ namespace
 	const Real TOGETHER = 40.0f;																///< a hit alarms the men of the same player as near as this
 	const Real BEHIND = 6.0f, APART = 9.0f, AT = 7.0f;					///< from the wall, from man to man, so near he counts as there
 	const Real LOW = 6.0f, NARROW = 4.0f, TREE = 5.0f;					///< lower and narrower things hide nobody; from the trunk
+	const Real SHOULDER = 9.5f;																	///< what is not higher he fires over; a man is 12.5 tall
 	const Real FRONT = 0.5f;																		///< cosine: 60 degrees to each side are covered
 	const Real UPHILL = 14.0f, FASTER = 1.25f, NEARER = 20.0f;	///< difference of height; closer to the shooter he does not go
 	const Real TREE_COSTS = 10.0f, MACHINE_COSTS = 6.0f;				///< a wall is better: worth so much more way
@@ -52,6 +53,7 @@ namespace
 	const size_t TRIES = 14, MEN = 16;													///< the dear questions for one man; men a look
 
 	enum Kind { TREE_, THING, SCENE };
+	typedef UACoverWall Solid;
 	struct Man
 	{
 		Kind kind;
@@ -60,6 +62,8 @@ namespace
 		Real x, y;																								///< from him to the shooter
 		UnsignedInt since, hit;																		///< when he set out; the last hit near him
 		Bool in, goesOn;
+		Real k = 0.0f, half = 0.0f, height = 0.0f;				///< of the wall: his place to the left of its middle, half its width, how high; half 0 = none
+		Solid wall;																								///< the wall itself, as it was when he went there
 		Coord3D goal;																							///< of the attack of a bot that goes on afterwards
 	};
 	std::map<ObjectID, Man> s_men;
@@ -68,14 +72,13 @@ namespace
 	Int s_runs = 0, s_arrived = 0, s_vain = 0, s_lost = 0;			///< self-test
 
 	struct Hit { Int player; Coord3D at; const Object *from; };
-	typedef UACoverWall Solid;
-	struct Place { Real cost; Coord3D at; Kind kind; ObjectID behind; };
+	struct Place { Real cost; Coord3D at; Kind kind; ObjectID behind; Real k = 0.0f, half = 0.0f, height = 0.0f; Solid wall; };
 
-	/// scenery that the logic of the stock game does not know: half lengths of the models, seen from above
-	struct Scenery { const char *name; Real major, minor; };
-	const Scenery SCENERY[] = { { "UA_TwCarA", 9.1f, 4.4f }, { "UA_TwCarB", 9.1f, 4.4f }, { "UA_TwCarC", 9.1f, 4.4f }, { "UA_TwVan", 9.9f, 4.8f }, { "UA_TwWreck", 8.7f, 3.7f },
-		{ "UA_TwBus", 3.7f, 9.0f }, { "UA_TwHeap", 11.0f, 8.0f }, { "UA_TwFence", 0.8f, 20.0f }, { "UA_TwFenceB", 0.8f, 20.3f }, { "UA_TwFenceG", 0.8f, 20.4f },
-		{ "UA_TwRocks1", 9.0f, 11.0f }, { "UA_TwRocks2", 9.0f, 10.0f }, { "UA_TwRocks3", 11.0f, 10.0f }, { "UA_TwRocks4", 11.0f, 9.0f }, { "UA_TwRocks5", 9.0f, 12.0f } };
+	/// scenery that the logic of the stock game does not know: half lengths of the models, seen from above, and how high
+	struct Scenery { const char *name; Real major, minor, height; Int stuff; };
+	const Scenery SCENERY[] = { { "UA_TwCarA", 9.1f, 4.4f, 7.4f, UASTUFF_METAL }, { "UA_TwCarB", 9.1f, 4.4f, 7.4f, UASTUFF_METAL }, { "UA_TwCarC", 9.1f, 4.4f, 8.7f, UASTUFF_METAL }, { "UA_TwVan", 9.9f, 4.8f, 11.5f, UASTUFF_METAL }, { "UA_TwWreck", 8.7f, 3.7f, 6.9f, UASTUFF_METAL },
+		{ "UA_TwBus", 3.7f, 9.0f, 9.2f, UASTUFF_METAL }, { "UA_TwHeap", 11.0f, 8.0f, 5.5f, UASTUFF_STONE }, { "UA_TwFence", 0.8f, 20.0f, 6.7f, UASTUFF_WOOD }, { "UA_TwFenceB", 0.8f, 20.3f, 7.6f, UASTUFF_WOOD }, { "UA_TwFenceG", 0.8f, 20.4f, 7.6f, UASTUFF_WOOD },
+		{ "UA_TwRocks1", 9.0f, 11.0f, 8.4f, UASTUFF_STONE }, { "UA_TwRocks2", 9.0f, 10.0f, 11.5f, UASTUFF_STONE }, { "UA_TwRocks3", 11.0f, 10.0f, 10.0f, UASTUFF_STONE }, { "UA_TwRocks4", 11.0f, 9.0f, 7.1f, UASTUFF_STONE }, { "UA_TwRocks5", 9.0f, 12.0f, 8.5f, UASTUFF_STONE } };
 	std::vector<Solid> s_scenery;
 
 	Real flat2( const Coord3D& a, const Coord3D& b ) { return sqr(a.x - b.x) + sqr(a.y - b.y); }
@@ -133,6 +136,8 @@ namespace
 		out->s = WWMath::Sinf(obj->getOrientation());
 		out->reach = g.getBoundingCircleRadius();
 		out->machine = machine;
+		out->height = g.getMaxHeightAbovePosition();
+		out->stuff = UASTUFF_STONE;
 		return TRUE;
 	}
 
@@ -202,7 +207,7 @@ namespace
 		const Bool fights = shoots && (can == ATTACKRESULT_POSSIBLE || can == ATTACKRESULT_POSSIBLE_AFTER_MOVING);
 		const Weapon *gun = man->getCurrentWeapon();
 		std::vector<Place> all;
-		auto offer = [&]( Real px, Real py, Real more, Kind kind, ObjectID behind )
+		auto offer = [&]( Real px, Real py, Real more, Kind kind, ObjectID behind, Real k, Real half, Real height, const Solid *wall )
 		{
 			Place p;
 			p.at.set(px, py, 0.0f);
@@ -219,6 +224,11 @@ namespace
 			p.cost = WWMath::Sqrtf(way2) + more + max(0.0f, gone);
 			p.kind = kind;
 			p.behind = behind;
+			p.k = k;
+			p.half = half;
+			p.height = height;
+			if (wall)
+				p.wall = *wall;
 			all.push_back(p);
 		};
 		for (const Solid& o : solids)
@@ -238,7 +248,7 @@ namespace
 				if (fabsf(k) > half + 2.0f)
 					continue;
 				const Real t = back(o, fx, fy, max(0.5f - half, min(half - 0.5f, k))) + BEHIND;
-				offer(o.at.x - fx * t - fy * k, o.at.y - fy * t + fx * k, o.machine ? MACHINE_COSTS : 0.0f, o.obj ? THING : SCENE, o.obj ? o.obj->getID() : INVALID_ID);
+				offer(o.at.x - fx * t - fy * k, o.at.y - fy * t + fx * k, o.machine ? MACHINE_COSTS : 0.0f, o.obj ? THING : SCENE, o.obj ? o.obj->getID() : INVALID_ID, k, half, o.height, &o);
 			}
 		}
 		std::vector<Coord3D> trees;
@@ -247,7 +257,7 @@ namespace
 		{
 			const Real dx = foe.x - t.x, dy = foe.y - t.y, d = WWMath::Sqrtf(dx * dx + dy * dy);
 			if (d > 2.0f * TREE)
-				offer(t.x - dx / d * TREE, t.y - dy / d * TREE, TREE_COSTS, TREE_, INVALID_ID);
+				offer(t.x - dx / d * TREE, t.y - dy / d * TREE, TREE_COSTS, TREE_, INVALID_ID, 0.0f, 0.0f, 0.0f, nullptr);
 		}
 		std::stable_sort(all.begin(), all.end(), []( const Place& a, const Place& b ) { return a.cost < b.cost; });
 		size_t tries = 0;
@@ -404,6 +414,10 @@ namespace
 			m.spot = place.at;
 			m.kind = place.kind;
 			m.behind = place.behind;
+			m.k = place.k;
+			m.half = place.half;
+			m.height = place.height;
+			m.wall = place.wall;
 			m.since = m.hit = frame;
 			m.in = FALSE;
 			s_men[id] = m;
@@ -437,9 +451,40 @@ void UACover_newGame()
 				s.s = WWMath::Sinf(o->getAngle());
 				s.reach = WWMath::Sqrtf(sqr(s.major) + sqr(s.minor));
 				s.machine = FALSE;
+				s.height = kind.height;
+				s.stuff = kind.stuff;
 				s_scenery.push_back(s);
 				break;
 			}
+}
+
+void UACover_broken( const Coord3D& at, Int side )
+{
+	for (size_t i = 0; i < s_scenery.size(); ++i)
+	{
+		Solid& o = s_scenery[i];
+		if (o.stuff != UASTUFF_WOOD || flat2(o.at, at) > sqr(1.0f))
+			continue;
+		const Coord3D middle = o.at;
+		const Real c = o.c, s = o.s, half = o.minor;
+		// who was behind what is gone looks for another place at the next hit
+		for (auto it = s_men.begin(); it != s_men.end(); )
+		{
+			const Real dx = it->second.spot.x - middle.x, dy = it->second.spot.y - middle.y, y = -s * dx + c * dy;
+			const Bool his = it->second.kind == SCENE && fabsf(c * dx + s * dy) < BEHIND + 8.0f && fabsf(y) < half + 3.0f && (side == 0 || y * side > -2.0f);
+			it = his ? s_men.erase(it) : std::next(it);
+		}
+		if (side == 0)
+			s_scenery.erase(s_scenery.begin() + i);
+		else
+		{
+			o.minor = 0.5f * half - 0.5f;
+			o.at.x = middle.x + s * side * 0.5f * half;			// the middle of the half that stands: -side along its y axis (-s, c)
+			o.at.y = middle.y - c * side * 0.5f * half;
+			o.reach = WWMath::Sqrtf(sqr(o.major) + sqr(o.minor));
+		}
+		return;
+	}
 }
 
 void UACover_logicUpdate()
@@ -542,11 +587,19 @@ Bool UACover_place( const Object *man, const Object *from, Coord3D *to )
 	return TRUE;
 }
 
-void UACover_walls( const Coord3D *at, Real reach, std::vector<UACoverWall>& out )
+void UACover_scenery( const Coord3D& at, Real reach, std::vector<UACoverWall>& out )
 {
 	for (const Solid& o : s_scenery)
-		if (!at || flat2(*at, o.at) < sqr(reach + o.reach))
+		if (flat2(at, o.at) < sqr(reach + o.reach))
 			out.push_back(o);
+}
+
+void UACover_walls( const Coord3D *at, Real reach, std::vector<UACoverWall>& out )
+{
+	if (at)
+		UACover_scenery(*at, reach, out);
+	else
+		out.insert(out.end(), s_scenery.begin(), s_scenery.end());
 	for (Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject())
 	{
 		Solid o;
@@ -581,6 +634,10 @@ Bool UACover_send( Object *man, const Coord3D& foe, const Coord3D& near_, Real r
 			p.cost = WWMath::Sqrtf(flat2(near_, p.at)) + (o.machine ? 2.0f * MACHINE_COSTS : 0.0f);
 			p.kind = o.obj ? THING : SCENE;
 			p.behind = o.obj ? o.obj->getID() : INVALID_ID;
+			p.k = k;
+			p.half = half;
+			p.height = o.height;
+			p.wall = o;
 			Bool free = p.cost < reach;
 			for (const auto& other : s_men)
 				free = free && (other.first == man->getID() || flat2(other.second.spot, p.at) >= sqr(APART - 1.0f));
@@ -599,6 +656,10 @@ Bool UACover_send( Object *man, const Coord3D& foe, const Coord3D& near_, Real r
 		Man m;
 		m.kind = p.kind;
 		m.behind = p.behind;
+		m.k = p.k;
+		m.half = p.half;
+		m.height = p.height;
+		m.wall = p.wall;
 		m.spot = m.home = p.at;
 		m.x = dx / d;
 		m.y = dy / d;
@@ -632,6 +693,88 @@ Bool UACover_kneels( const Object *obj )
 		return FALSE;
 	const auto it = s_men.find(obj->getID());
 	return it != s_men.end() && flat2(*obj->getPosition(), it->second.spot) < sqr(AT) && TheGameLogic->getFrame() - it->second.hit < (UnsignedInt)LOW_FOR;
+}
+
+Bool UACover_peek( const Object *obj, UACoverPeek *how )
+{
+	const Real REACHES = 5.5f;			// so far along the wall he may be drawn away from his place
+	if (!UACover_kneels(obj))
+		return FALSE;
+	const Man& m = s_men.find(obj->getID())->second;
+	how->side = 0;
+	how->in = how->out = 0.0f;
+	how->x = m.x;
+	how->y = m.y;
+	if (m.kind == TREE_)						// a trunk is narrow: each man has his side of it
+	{
+		how->side = obj->getID() % 2 ? 1 : -1;
+		how->out = 2.6f * how->side;
+		return TRUE;
+	}
+	if (m.half <= 0.0f)
+		return FALSE;
+	if (m.height <= SHOULDER)
+		return TRUE;
+	const Real edge = m.k < 0.0f ? -m.half : m.half;
+	how->side = m.k < 0.0f ? -1 : 1;
+	how->out = edge + 1.2f * how->side - m.k;
+	how->in = edge - 2.6f * how->side - m.k;
+	if (fabsf(how->out) > REACHES)
+		return FALSE;									// the middle of a house: there is no corner here
+	return TRUE;
+}
+
+Bool UACover_stop( const Coord3D& man, Real u, Real v, UACoverStop *out )
+{
+	const Man *m = nullptr;
+	for (const auto& other : s_men)
+		if (other.second.in && flat2(other.second.spot, man) < sqr(AT))
+		{
+			m = &other.second;
+			break;
+		}
+	if (!m)
+		return FALSE;
+	const Real ground = TheTerrainLogic->getGroundHeight(m->spot.x, m->spot.y);
+	out->x = m->x;
+	out->y = m->y;
+	if (m->kind == TREE_)
+	{
+		out->stuff = UASTUFF_WOOD;
+		out->at.set(m->spot.x + m->x * (TREE - 1.0f) - m->y * (u - 0.5f) * 1.4f, m->spot.y + m->y * (TREE - 1.0f) + m->x * (u - 0.5f) * 1.4f, ground + 2.0f + 8.0f * v);
+		return TRUE;
+	}
+	const Solid& o = m->wall;
+	if (m->half <= 0.0f)
+		return FALSE;
+	// near the edge where he comes out, or along the top
+	const Real edge = m->k < 0.0f ? -m->half : m->half, side = m->k < 0.0f ? -1.0f : 1.0f;
+	Real k = m->height > SHOULDER && fabsf(edge - m->k) < 7.0f ? edge - side * (0.3f + 5.0f * u * u) : m->k + 7.0f * (u - 0.5f);
+	k = max(0.4f - m->half, min(m->half - 0.4f, k));
+	const Real front = back(o, -m->x, -m->y, -k);
+	const Real top = m->height - 0.4f;
+	out->at.set(o.at.x + m->x * front - m->y * k, o.at.y + m->y * front + m->x * k, 0.0f);
+	out->at.z = TheTerrainLogic->getGroundHeight(out->at.x, out->at.y) + (m->height > SHOULDER ? 3.0f + 8.0f * v : top * (0.45f + 0.55f * v));
+	if (out->at.z > ground + top + 2.0f)
+		out->at.z = ground + top;
+	if (o.minor > 0.0f)			// the face of the box that looks there
+	{
+		const Real a = m->x * o.c + m->y * o.s, b = m->y * o.c - m->x * o.s, px = out->at.x - o.at.x, py = out->at.y - o.at.y;
+		const Real la = fabsf(px * o.c + py * o.s) - o.major, lb = fabsf(py * o.c - px * o.s) - o.minor;
+		const Bool first = la > lb;
+		const Real sign = (first ? a : b) < 0.0f ? -1.0f : 1.0f;
+		out->x = sign * (first ? o.c : -o.s);
+		out->y = sign * (first ? o.s : o.c);
+	}
+	out->stuff = o.stuff;
+	if (m->kind == THING)
+	{
+		const Object *thing = TheGameLogic->findObjectByID(m->behind);
+		const char *name = thing ? thing->getTemplate()->getName().str() : "";
+		out->stuff = !strcmp(name, "UA_Lane7") || !strcmp(name, "UA_Lane8") ? UASTUFF_STRAW
+			: !strcmp(name, "UA_Lane1") || !strcmp(name, "UA_Lane2") || (thing && (thing->isKindOf(KINDOF_VEHICLE) || thing->isKindOf(KINDOF_HULK))) ? UASTUFF_METAL : UASTUFF_STONE;
+	}
+	return TRUE;
 }
 
 Bool UACover_busy( ObjectID unit )

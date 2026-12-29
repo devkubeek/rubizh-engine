@@ -60,6 +60,7 @@
 #include "GameLogic/UACover.h"
 #include "GameLogic/UATactics.h"
 #include "GameLogic/UARescue.h"
+#include "GameLogic/UABoard.h"
 #include "GameLogic/UADig.h"
 #include "GameLogic/UADrive.h"
 #include "GameLogic/UAJump.h"
@@ -2190,7 +2191,7 @@ UpdateSleepTime AIUpdateInterface::doLocomotor()
 	if (m_curLocomotor)
 	{
 		m_curLocomotor->setPhysicsOptions(getObject());
-		m_curLocomotor->uaSetLoad(UACage_speed(getObject()) * UATactics_speed(getObject()) * UADrive_speed(this) * UAPontoon_speed(getObject()) * UABridgeHoles_speed(getObject()) * UATrophy_speed(getObject()) * UACards_speed(getObject()) * UADig_speed(getObject()) * UACover_speed(getObject()) * UARescue_speed(getObject()));
+		m_curLocomotor->uaSetLoad(UACage_speed(getObject()) * UATactics_speed(getObject()) * UADrive_speed(this) * UAPontoon_speed(getObject()) * UABridgeHoles_speed(getObject()) * UATrophy_speed(getObject()) * UACards_speed(getObject()) * UADig_speed(getObject()) * UACover_speed(getObject()) * UARescue_speed(getObject()) * UABoard_speed(getObject()));
 		m_curLocomotor->uaSetRide(UARide_on(getObject()));
 		UADrive_reload(this);
 		Real grip, usualGrip;
@@ -3260,7 +3261,7 @@ Bool AIUpdateInterface::isMoving() const
 void AIUpdateInterface::privateMoveAwayFromUnit( Object *unit, CommandSourceType cmdSource )
 {
 	// the dead don't listen very well
-	if (isAiInDeadState() || (getObject()->isMobile() == FALSE) || !isAllowedToMoveAwayFromUnit())
+	if (isAiInDeadState() || (getObject()->isMobile() == FALSE) || !isAllowedToMoveAwayFromUnit() || UABoard_open(getObject()))		// UA build: its men are in the door
 	{
 		return;
 	}

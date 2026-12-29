@@ -65,6 +65,7 @@
 #include "GameClient/Water.h"
 
 #include "GameLogic/UABump.h"
+#include "GameLogic/UABoard.h"
 #include "GameLogic/UADoorway.h"
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/TerrainLogic.h"
@@ -1979,6 +1980,7 @@ void BaseHeightMapRenderObjClass::clearAllScorches()
 	m_staticScorches->clearAllScorches();
 	UABump_clear();
 	UADoorway_clear();
+	UABoard_clear();
 }
 
 //=============================================================================
@@ -2095,6 +2097,12 @@ void BaseHeightMapRenderObjClass::unitMoved( Object *unit )
 	if (m_treeBuffer) {
 		m_treeBuffer->unitMoved(unit);
 	}
+}
+
+void BaseHeightMapRenderObjClass::uaRemoveProp(const Coord3D *pos, const char *model)
+{
+	if (m_propBuffer)
+		m_propBuffer->uaRemoveProp(pos, model);
 }
 
 //=============================================================================

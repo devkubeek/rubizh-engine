@@ -35,6 +35,8 @@ public:
 		IgnoreHaltedGame = 1<<1, ///< Ignore halted game for the query
 	};
 
+	static Bool UA_Smooth;	///< self-test, word "smooth": 0 = turrets, wheels, tracks, rockets and debris go in the thirty steps of the match again, to compare
+	Real uaPhase() const { return UA_Smooth ? m_logicFramePhase : 1.0f; }	///< the phase for all of these
 	static Real UA_Step;		///< self-test, word "film": seconds every picture takes, however long it was drawn; 0 = the real time
 	FramePacer();
 	~FramePacer();
@@ -84,6 +86,7 @@ protected:
 
 	Real m_updateTime; ///< Last update delta time in seconds
 	Real m_uaPhase = 1.0f;	///< UA build: the same without the limit of 1, what is over goes into the next step
+	Real m_uaLag = 0.0f;	///< UA build: the picture is drawn this much of a step later, so the phase never runs into its cap
 	Real m_logicFramePhase; ///< How far the current render step reaches into the current logic frame, ranging 0 to 1.
 
 	Bool m_enableFpsLimit;

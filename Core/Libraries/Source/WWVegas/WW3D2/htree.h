@@ -130,6 +130,8 @@ public:
 	void					UA_Layer(HAnimClass * motion,float frame,float share);
 	/// His feet stand on the ground: upright = his place without any lean (null = he does not stand), slope = how much the ground rises for one unit to x and y
 	void					UA_Ground(const Matrix3D * upright,const Vector2 & slope);
+	/// His upper body with the weapon leans aside, radians, more than 0 = to his left; the legs and the pose remembered know nothing of it
+	void					UA_Sway(float roll) { UASwayRoll = roll; }
 	/// This pose instead of the animation (turn and shift of a pivot as an animation gives them), until UA_Give_None; a flow leads into it and out of it
 	void					UA_Give(int boneindex,const Quaternion & turn,const Vector3 & shift);
 	void					UA_Give_None() { UAGives = false; }
@@ -214,6 +216,8 @@ private:
 	Vector2					UASlope;
 	bool						UAGrounded = false;
 	bool						UASettles = false;		///< this flow brings him to rest
+	float						UASwayRoll = 0.0f;
+	void						UA_Lean_Out(const Matrix3D & root);
 	void						UA_Come_Down(const Matrix3D & root);
 	void						UA_Bend_Legs();
 

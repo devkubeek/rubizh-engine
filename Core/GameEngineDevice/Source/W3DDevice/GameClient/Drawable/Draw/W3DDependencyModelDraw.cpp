@@ -35,6 +35,7 @@
 #include "Common/Xfer.h"
 #include "GameClient/Drawable.h"
 #include "GameLogic/Object.h"
+#include "GameLogic/UAMenSize.h"
 #include "GameLogic/Module/ContainModule.h"
 #include "W3DDevice/GameClient/Module/W3DDependencyModelDraw.h"
 
@@ -141,6 +142,7 @@ void W3DDependencyModelDraw::adjustTransformMtx(Matrix3D& mtx) const
 			if( theirDrawable->getCurrentWorldspaceClientBonePositions( md->m_attachToDrawableBoneInContainer.str(), theirBoneMtx ) )
 			{
 				mtx = theirBoneMtx;
+				mtx.Scale(1.0f / UADrawn_size(theirDrawable));		// UA build: the place, his size is his own
 			}
 			else
 			{

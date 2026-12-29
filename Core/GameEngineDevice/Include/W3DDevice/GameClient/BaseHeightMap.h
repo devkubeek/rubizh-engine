@@ -176,6 +176,7 @@ public:
 
 	void addProp(Int id, Coord3D location, Real angle, Real scale, const AsciiString &modelName);
 	void removeProp(Int id);
+	void uaRemoveProp(const Coord3D *pos, const char *model);
 	void removeAllProps();
 
 	void unitMoved( Object *unit );

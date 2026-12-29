@@ -48,8 +48,9 @@ public:
 	}
 	bool wood( int x, int y ) const { return m_trees[(size_t)y * m_w + x] >= TREES_NEEDED; }
 
-	/// from one place to another, both in world units. eye = height of the eyes over the ground, in eighths
-	bool sees( int fromX, int fromY, int eye, int toX, int toY ) const
+	/// from one place to another, both in world units. eye = height of the eyes over the ground, in eighths. clear = the wood does not close the
+	/// view so near to the eye: who lies in ambush looks out between the branches
+	bool sees( int fromX, int fromY, int eye, int toX, int toY, int clear = 0 ) const
 	{
 		const int x0 = clampX(fromX), y0 = clampY(fromY), x1 = clampX(toX), y1 = clampY(toY);
 		const int dx = x1 - x0, dy = y1 - y0, n = std::max(std::abs(dx), std::abs(dy));
@@ -70,7 +71,7 @@ public:
 				return false;
 			before = last;
 			last = floor;
-			if (wood(x, y) && (floor + TREE_TOP) * n > line)
+			if (wood(x, y) && (floor + TREE_TOP) * n > line && (long long)k * k * len2 > (long long)clear * clear * n * n)
 			{
 				++deep;
 				if ((long long)deep * deep * len2 > (long long)DEPTH * DEPTH * n * n)
@@ -81,11 +82,11 @@ public:
 	}
 
 	/// a square of the fog of war is seen when its middle or one of four places around it is
-	bool seesSquare( int fromX, int fromY, int eye, int midX, int midY, int size ) const
+	bool seesSquare( int fromX, int fromY, int eye, int midX, int midY, int size, int clear = 0 ) const
 	{
 		const int o = size / 4;
-		return sees(fromX, fromY, eye, midX, midY) || sees(fromX, fromY, eye, midX - o, midY - o) || sees(fromX, fromY, eye, midX + o, midY - o)
-			|| sees(fromX, fromY, eye, midX - o, midY + o) || sees(fromX, fromY, eye, midX + o, midY + o);
+		return sees(fromX, fromY, eye, midX, midY, clear) || sees(fromX, fromY, eye, midX - o, midY - o, clear) || sees(fromX, fromY, eye, midX + o, midY - o, clear)
+			|| sees(fromX, fromY, eye, midX - o, midY + o, clear) || sees(fromX, fromY, eye, midX + o, midY + o, clear);
 	}
 
 private:

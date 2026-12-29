@@ -34,6 +34,7 @@
 #include "GameLogic/Object.h"
 #include "GameLogic/Weapon.h"
 #include "GameLogic/PartitionManager.h"
+#include "GameLogic/UAAmbush.h"
 #include "GameLogic/UACrew.h"
 #include "GameLogic/UAGun.h"
 #include "GameLogic/UATrench.h"
@@ -50,7 +51,7 @@ namespace
 	const Real REACH = 190.0f, KEEP = 240.0f;			// world: joins a group, stays in it
 	const Real HURT = 0.6f, DYING = 0.3f;
 
-	struct Bar { Int x, y, w; Real health, trail; Side side; Bool building, bright; Int number, of, shields; Real net, most; Int armour; ObjectID id; Int troop; Bool quiet; Real strap; };
+	struct Bar { Int x, y, w; Real health, trail; Side side; Bool building, bright; Int number, of, shields; Real net, most; Int armour; ObjectID id; Int troop; Bool quiet; Real strap; Int ambush; };
 	struct Man { ObjectID id; Coord3D pos; Int y; Side side; Int troop; Real health; Int unit, gun; };
 	struct Group
 	{
@@ -245,6 +246,20 @@ namespace
 			TheDisplay->drawImage(s_strap, (Int)cx - half, (Int)cy - half, (Int)cx + half, (Int)cy + half, fade(0xffffff));
 	}
 
+	/// an own machine in ambush: green frame = nobody sees it, red = it is seen, grey = there is no growth around it or it is on its way
+	void ambushAt( const Bar &b, Int right, Int middle, Real k )
+	{
+		static const Image *s_sign = nullptr;
+		if (!s_sign && TheMappedImageCollection)
+			s_sign = TheMappedImageCollection->findImageByName("UA_TacHoldS");
+		if (!s_sign)
+			return;
+		const Int size = max(12, (Int)((b.bright ? 20.0f : 17.0f) * k + 0.5f)), edge = max(1, (Int)(2.0f * k + 0.5f)), x = right - size - 2 * edge, y = middle - size / 2 - edge;
+		TheDisplay->drawFillRect(x, y, size + 2 * edge, size + 2 * edge, fade(b.ambush == UAAMBUSH_HIDDEN ? 0x9fd86c : b.ambush == UAAMBUSH_SEEN ? 0xee4a34 : 0x8a8f80, 255));
+		TheDisplay->drawFillRect(x + edge, y + edge, size, size, fade(0x0a0c08, 255));
+		TheDisplay->drawImage(s_sign, x + edge, y + edge, x + edge + size, y + edge + size, fade(b.ambush == UAAMBUSH_HIDDEN || b.ambush == UAAMBUSH_SEEN ? 0xffffff : 0x9a9a9a));
+	}
+
 	/// thin notches count the health, each fifth is thick; so few that they stay apart
 	void notches( const Bar &b, Int x, Int y, Int w, Int h, Int line )
 	{
@@ -296,6 +311,8 @@ namespace
 			}
 		}
 		jammerAt(b, x + w + (b.side == MINE ? 3 : 7) * line, (top + b.y) / 2, k);
+		if (b.ambush != UAAMBUSH_NONE)
+			ambushAt(b, x - (b.side == MINE ? 3 : 7) * line, (top + b.y) / 2, k);
 		if (b.strap > 0.0f)
 			strapAt(b, x + w + (b.side == MINE ? 5 : 9) * line, (top + b.y) / 2, k);
 		barNumbers(b, top - 3 * line);
@@ -870,6 +887,7 @@ Bool UABars_add( const Drawable *draw, const IRegion2D *region )
 		b.shields = UABars_shields(obj);
 		b.net = obj->uaCageLeft();
 		b.strap = strapLeft ? (Real)strapLeft / strapWhole : 0.0f;
+		b.ambush = b.side == ENEMY ? (Int)UAAMBUSH_NONE : (Int)UAAmbush_state(obj);
 		b.most = body->getMaxHealth();
 		b.armour = armourOf(obj);
 		b.of = pointed ? (Int)ceilf(body->getMaxHealth()) : 0;

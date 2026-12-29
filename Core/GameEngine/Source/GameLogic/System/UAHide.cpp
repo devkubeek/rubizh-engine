@@ -18,6 +18,7 @@
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/ScriptEngine.h"
+#include "GameLogic/UAAmbush.h"
 #include "GameLogic/UACover.h"
 #include "GameLogic/UADig.h"
 #include "GameLogic/UAHide.h"
@@ -200,6 +201,8 @@ void UAHide_logicUpdate()
 
 Bool UAHide_hidden( const Object *man )
 {
+	if (man->isKindOf(KINDOF_VEHICLE))
+		return UAAmbush_hidden(man);
 	if (s_men.empty() || !man->isKindOf(KINDOF_INFANTRY))
 		return FALSE;
 	const auto it = s_men.find(man->getID());
@@ -211,7 +214,7 @@ Bool UAHide_hidden( const Object *man )
 
 Bool UAHide_from( const Object *man, Int player )
 {
-	if (s_men.empty() || !man->isKindOf(KINDOF_INFANTRY))
+	if (man->isKindOf(KINDOF_VEHICLE) ? !UAAmbush_hidden(man) : s_men.empty() || !man->isKindOf(KINDOF_INFANTRY))
 		return FALSE;
 	const Player *who = ThePlayerList->getNthPlayer(player);
 	const Int side = who ? UAHud_side(who) : 0;
@@ -245,6 +248,8 @@ Real UAHide_damage( const Object *victim, const DamageInfoInput& in, Real amount
 	}
 	if (victim->isKindOf(KINDOF_INFANTRY))
 		return UAHide_isTank(source) ? amount * (UAHIDE_TANKS / 100.0f) : amount;
+	if (source->isKindOf(KINDOF_VEHICLE))
+		return UAAmbush_damage(source, victim, amount);
 	if (!source->isKindOf(KINDOF_INFANTRY) || !UAHide_isTank(victim) || !meetsArmour(in))
 		return amount;
 	const Real ahead = UAHide_aspect(victim, *source->getPosition());
@@ -273,9 +278,11 @@ void UAHide_struck( const Object *victim, const DamageInfoInput& in )
 		fprintf(stderr, "[MAN] frame %u at %.0f %.0f type %d amount %.0f left %.0f by %s\n", TheGameLogic->getFrame(), victim->getPosition()->x, victim->getPosition()->y, (Int)in.m_damageType, in.m_amount,
 			victim->getBodyModule()->getHealth(), by ? by->getTemplate()->getName().str() : "-");
 	}
+	const Object *source = TheGameLogic->findObjectByID(in.m_sourceID);
+	if (s_on && s_wanted && source && source->isKindOf(KINDOF_VEHICLE) && in.m_damageType != DAMAGE_CRUSH && IsHealthDamagingDamage(in.m_damageType))
+		UAAmbush_struck(source, victim);
 	if (!s_on || !UAHide_isTank(victim) || !meetsArmour(in))
 		return;
-	const Object *source = TheGameLogic->findObjectByID(in.m_sourceID);
 	if (!source || !source->isKindOf(KINDOF_INFANTRY))
 		return;
 	const Real ahead = UAHide_aspect(victim, *source->getPosition());

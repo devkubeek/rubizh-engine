@@ -23,7 +23,7 @@ void UASight_newGame( Bool wanted, Bool trees );						///< the ground and the ma
 Bool UASight_on();
 Bool UASight_isBlocked( const Object *viewer );							///< FALSE = sees over everything: aircraft, drones, radar scans
 Int UASight_eye( const Object *viewer );								///< height of the eyes over the ground, for UASight_square
-Bool UASight_square( const Coord3D *from, Int eye, Real midX, Real midY, Real size );	///< is this square of the fog seen from there
+Bool UASight_square( const Coord3D *from, Int eye, Real midX, Real midY, Real size, Int clear = 0 );	///< clear: see UASightGrid::sees; is this square of the fog seen from there
 Bool UASight_flies( const Object *obj );								///< it is over the trees, they do not hide it
 Bool UASight_hides( const Object *viewer, const Object *target );		///< the woods or the ground hide the target from this one and from his side
 UnsignedInt UASight_memory();											///< frames a place stays seen after the last look at it
@@ -36,6 +36,7 @@ Int UASight_eyeOfUnits();												///< the same for soldiers and vehicles on 
 const UASightGrid& UASight_grid();										///< only to look at, for the picture: UASightView.h. Empty = no such map
 Int UASight_treeCount();
 Int UASight_treesNear( const Coord3D& at, Real reach );					///< standing ones
+Int UASight_growth( const Coord3D& at, Real reach );					///< how well a machine is hidden there: a bush or reed counts 2, a standing tree 1
 void UASight_trees( const Coord3D& at, Real reach, std::vector<Coord3D>& out );	///< the standing ones, always in the same order
 Bool UASight_woodNear( const Coord3D& at, Real reach, Real close, Coord3D *wood );	///< the nearest place between two trees that stand so close
 Bool UASight_treeFallen( Int i, Coord3D *at );

@@ -3,6 +3,7 @@
 #include <math.h>
 #include <string.h>
 
+#include "Common/FramePacer.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/UAMud.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
@@ -63,6 +64,28 @@ Real UAGear_wheelStep( Real way, Real radius, Bool spins )
 	return eased((spins ? 3.5f : 1.0f) * way / radius, WHEEL_MOST);
 }
 
+void UAGear::step( const UAGearPose &now )
+{
+	m_from = m_known ? m_to : now;
+	m_to = now;
+	m_known = TRUE;
+}
+
+UAGearPose UAGear::shown() const
+{
+	const Real t = TheFramePacer->uaPhase();
+	UAGearPose p;
+	p.turn = m_from.turn + stdAngleDiff(m_to.turn, m_from.turn) * t;
+	p.steer = WWMath::Lerp(m_from.steer, m_to.steer, t);
+	p.cab = WWMath::Lerp(m_from.cab, m_to.cab, t);
+	p.trailer = WWMath::Lerp(m_from.trailer, m_to.trailer, t);
+	p.frontLeft = WWMath::Lerp(m_from.frontLeft, m_to.frontLeft, t);
+	p.frontRight = WWMath::Lerp(m_from.frontRight, m_to.frontRight, t);
+	p.rearLeft = WWMath::Lerp(m_from.rearLeft, m_to.rearLeft, t);
+	p.rearRight = WWMath::Lerp(m_from.rearRight, m_to.rearRight, t);
+	return p;
+}
+
 /// Change of U along X on the side that lies on the ground.
 static Real groundSlope( MeshModelClass *model )
 {
@@ -95,6 +118,7 @@ UATracks::UATracks() : m_count(0), m_dirX(0.0f), m_dirY(0.0f), m_known(FALSE)
 	{
 		m_track[i].m_mesh = nullptr;
 		m_track[i].m_slope = 0.0f;
+		m_track[i].m_from = m_track[i].m_to = 0.0f;
 		m_track[i].m_side = 0.0f;
 	}
 }
@@ -141,6 +165,7 @@ void UATracks::collect( RenderObjClass *robj )
 				sub->Add_Ref();
 				track.m_mesh = sub;
 				track.m_material.customUVOffset = Vector2(0, 0);
+				track.m_from = track.m_to = 0.0f;
 				track.m_side = box.Center.Y;
 				track.m_slope = groundSlope(((MeshClass *)sub)->Peek_Model());
 				sub->Set_User_Data(&track.m_material);
@@ -169,8 +194,17 @@ void UATracks::drive( const Object *obj )
 	{
 		Track &track = m_track[i];
 		// A turn to the left takes the left track back. The links on the ground stay where they lie.
-		Real u = track.m_material.customUVOffset.X + eased((way - turn * track.m_side) * track.m_slope, TRACK_MOST);
-		u -= floorf(u);
-		track.m_material.customUVOffset.Set(u, 0);
+		track.m_from = track.m_to - floorf(track.m_to);
+		track.m_to = track.m_from + eased((way - turn * track.m_side) * track.m_slope, TRACK_MOST);
+	}
+}
+
+void UATracks::show()
+{
+	const Real t = TheFramePacer->uaPhase();
+	for (Int i = 0; i < m_count; ++i)
+	{
+		const Real u = WWMath::Lerp(m_track[i].m_from, m_track[i].m_to, t);
+		m_track[i].m_material.customUVOffset.Set(u - floorf(u), 0);
 	}
 }

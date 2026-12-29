@@ -537,16 +537,30 @@ private:
 	Int														m_uaClip = 0;							///< UA build: how many clips he has begun, chooses the next variant
 	float													m_uaSpadeAt = 0.0f;		///< UA build: picture of his clip, last time
 	RenderObjClass*								m_uaSpade = nullptr;	///< UA build: the spade of a man who digs
-	Int														m_uaPose = 0;							///< UA build: UAPose + 1000 if he kneels, see UABlast.h
+	Int														m_uaPose = 0;							///< UA build: UAPose + 1000 if he kneels, see UABlast.h; at the edge of his cover see uaPoseNow
+	UnsignedInt										m_uaPeekShot = 0;					///< UA build: the last shot before a pause, how many pauses, since when he is out
+	Int														m_uaPeekPauses = 0;
+	UnsignedInt										m_uaPeekOut = 0;
+	UnsignedInt										m_uaPeekIn = 0;						///< UA build: since when he goes down again
+	Real													m_uaPeekAt = -100.0f;			///< of the last picture, and how far he has stepped and leans aside in it, more than 0 = to his left
+	Real													m_uaPeekShift = 0.0f;
+	Real													m_uaPeekLean = 0.0f;
+	Vector2												m_uaPeekLeft = Vector2(0.0f, 0.0f);		///< his left in the world
 	Real													m_uaRounds = 1.0f;				///< UA build: how many times the ground of its rule the clip of his run covers
 	Int														m_uaGait = 0;							///< UA build: how he runs, uaGaitOf
 	Real													m_uaLeanAt = -100.0f;			///< UA build: time, speed and pull of the point that follows him, see uaLean
 	Vector2												m_uaLeanV = Vector2(0.0f, 0.0f);
 	Vector2												m_uaLeanA = Vector2(0.0f, 0.0f);
 	void													uaLean(Matrix3D& mtx);
+	struct UATurretSeen { Real from[2] = {}, to[2] = {}, shown[2] = {}, rate[2] = {}, at = -100.0f; UnsignedInt frame = 0xfffffff0u; };
+	UATurretSeen									m_uaAimed[MAX_TURRETS];	///< UA build: angle and pitch of each turret in the picture, see uaSoftTurret
+	void													uaSoftTurret(Int which, Real* angle, Real* pitch);
 	Real													m_uaYaw = 0.0f;						///< UA build: where he looks in the picture, see uaTurn
 	Real													m_uaYawAt = -100.0f;
 	void													uaTurn(Matrix3D& mtx);
+	Int uaPoseNow(Real* rate);		///< UA build: what he does now, with the play at the edge of his cover
+	void uaPeek(Matrix3D& mtx);
+	Bool uaPeekClips() const;			///< UA build: has this soldier the recorded clips for coming out of cover?
 	Vector2												m_uaSlope = Vector2(0.0f, 0.0f);		///< UA build: rise of the ground under him, softened
 	Real													m_uaBodyAt = -100.0f;			///< UA build: when, with what and how far his arms do something of their own, see uaBody
 	Int														m_uaArms = 0;							///< 0 nothing, 1 aims, 2 changes the magazine

@@ -437,6 +437,23 @@ void W3DPropBuffer::removePropsForConstruction(const Coord3D* pos, const Geometr
 
 
 
+/// UA build: a fence that an explosion broke
+void W3DPropBuffer::uaRemoveProp(const Coord3D *pos, const char *model)
+{
+	for (Int i = 0; i < m_numProps; i++)
+	{
+		if (m_props[i].m_robj == nullptr || m_propTypes[m_props[i].propType].m_robjName.compareNoCase(model) != 0
+				|| fabs(m_props[i].location.x - pos->x) > 0.5f || fabs(m_props[i].location.y - pos->y) > 0.5f)
+			continue;
+		m_props[i].location.set(0,0,0);
+		m_props[i].propType = -1;
+		REF_PTR_RELEASE(m_props[i].m_robj);
+		m_props[i].bounds.Center = Vector3(0,0,0);
+		m_props[i].bounds.Radius = 1;
+		m_anythingChanged = true;
+	}
+}
+
 //=============================================================================
 // W3DPropBuffer::notifyShroudChanged
 //=============================================================================

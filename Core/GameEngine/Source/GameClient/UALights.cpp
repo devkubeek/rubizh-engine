@@ -1252,8 +1252,10 @@ Int UALights_collect( Real night, UALight *out, Int most )
 				if (!d || d->isDrawableEffectivelyHidden() || obj->getContainedBy())
 					continue;
 				const Coord3D *p = d->getPosition();
-				const Real a = d->getOrientation();
-				at.x = p->x + s.fwd * Cos(a); at.y = p->y + s.fwd * Sin(a); at.z = p->z + s.up;
+				Real turn;
+				const Coord3D shift = d->uaShift(&turn);
+				const Real a = d->getOrientation() + turn;
+				at.x = p->x + shift.x + s.fwd * Cos(a); at.y = p->y + shift.y + s.fwd * Sin(a); at.z = p->z + shift.z + s.up;
 				if (!shines(UABlackout_baseAt(&at), at, s.seed))
 					on = FALSE;
 			}

@@ -78,7 +78,7 @@ namespace
 		sway.doors.clear();
 		sway.whole = FALSE;
 		sway.stand = FALSE;
-		const HTreeClass *tree = model->Get_HTree();
+		HTreeClass *tree = const_cast<HTreeClass *>(model->Get_HTree());
 		if (!tree || tree->Num_Pivots() < 2)
 		{
 			sway.whole = TRUE;
@@ -93,6 +93,11 @@ namespace
 					sway.whole = TRUE;
 				part->Release_Ref();		// the model keeps it
 			}
+		// the places as the model is made (UAMenSize.h): the tree makes the whole machine larger after all its bones
+		const float size = tree->UA_Get_Size();
+		tree->UA_Set_Size(1.0f);
+		const Matrix3D stands = model->Get_Transform();
+		model->Set_Transform(stands);
 		const Matrix3D back = [&]{ Matrix3D m; model->Get_Transform().Get_Orthogonal_Inverse(m); return m; }();
 		for (Int i = 1; i < tree->Num_Pivots(); ++i)
 		{
@@ -126,6 +131,8 @@ namespace
 			if (!sway.whips.empty())
 				sway.whips.back().joints.push_back(i);
 		}
+		tree->UA_Set_Size(size);
+		model->Set_Transform(stands);			// counts them again
 	}
 
 	void hold( RenderObjClass *model, Int bone, const Matrix3D& turn )
@@ -279,20 +286,27 @@ void UASway_whips( UASway *sway, RenderObjClass *model, Bool close, Real seconds
 
 void UASway_doors( UASway *sway, RenderObjClass *model, Bool open, Real seconds )
 {
-	const Real OPENS = 0.45f, SHUTS = 0.8f;
+	const Real OPENS = 0.75f, SHUTS = 0.8f, HITS = 0.72f, BOUNCE = 0.06f;		// of the way: it meets its stop there and springs back a little
 	if (!sway || sway->doors.empty() || (!open && sway->ajar <= 0.0f))
 		return;
-	const Real before = sway->ajar;
 	sway->ajar += open ? seconds / OPENS : -seconds / SHUTS;
 	sway->ajar = sway->ajar > 1.0f ? 1.0f : sway->ajar < 0.0f ? 0.0f : sway->ajar;
-	if (sway->ajar == before && model->Is_Bone_Captured(sway->doors[0].bone))
-		return;
-	const Real way = sway->ajar * sway->ajar * (3.0f - 2.0f * sway->ajar);
+	// also when they rest open: the drawing of a truck sets its bones anew for the wheels, and the doors were shut at once
+	Real way = sway->ajar * sway->ajar * (3.0f - 2.0f * sway->ajar);
+	if (open && sway->ajar < 1.0f)
+	{
+		const Real t = sway->ajar / HITS;
+		way = t < 1.0f ? t * t * (2.0f - t) : 1.0f - BOUNCE * sinf(PI * (sway->ajar - HITS) / (1.0f - HITS));		// slow off its lock, then with all its weight
+	}
 	for (const UASway::Door& d : sway->doors)
 	{
 		Matrix3D turn(1);
 		if (d.hinge == 'D')
 			turn.Rotate_Y(-d.open * way);
+		else if (d.hinge == 'U')		// a flap goes up
+			turn.Rotate_Y(d.open * way);
+		else if (d.hinge == 'P' || d.hinge == 'Q')		// a step at the right or left side falls outwards
+			turn.Rotate_X(d.hinge == 'P' ? d.open * way : -d.open * way);
 		else
 			turn.Rotate_Z(d.hinge == 'L' ? -d.open * way : d.open * way);
 		hold(model, d.bone, turn);

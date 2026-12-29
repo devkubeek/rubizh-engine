@@ -390,6 +390,78 @@ void W3DTankTruckDraw::onRenderObjRecreated()
 	m_wheelRadius = UAGear_wheelRadius(m_prevRenderObj, m_rearLeftTireBone ? m_rearLeftTireBone : m_frontLeftTireBone);
 }
 
+/// UA build: the bones of wheels, cab and trailer and the tracks, for every picture
+void W3DTankTruckDraw::uaShowGear()
+{
+	m_tracks.show();
+	if (!m_uaGear.known())
+		return;
+	const UAGearPose p = m_uaGear.shown();
+	if (m_frontLeftTireBone || m_rearLeftTireBone)
+	{
+		Matrix3D wheelXfrm(1);
+		if (m_frontLeftTireBone)
+		{
+			wheelXfrm.Adjust_Z_Translation(p.frontLeft);
+			wheelXfrm.Rotate_Z(p.steer);
+			wheelXfrm.Rotate_Y(p.turn);
+			getRenderObject()->Capture_Bone( m_frontLeftTireBone );
+			getRenderObject()->Control_Bone( m_frontLeftTireBone, wheelXfrm );
+
+			wheelXfrm.Make_Identity();
+			wheelXfrm.Adjust_Z_Translation(p.frontRight);
+			wheelXfrm.Rotate_Z(p.steer);
+			wheelXfrm.Rotate_Y(p.turn);
+			getRenderObject()->Capture_Bone( m_frontRightTireBone );
+			getRenderObject()->Control_Bone( m_frontRightTireBone, wheelXfrm );
+		}
+		if (m_rearLeftTireBone)
+		{
+			wheelXfrm.Make_Identity();
+			wheelXfrm.Rotate_Y(p.turn);
+			wheelXfrm.Adjust_Z_Translation(p.rearLeft);
+			getRenderObject()->Capture_Bone( m_rearLeftTireBone );
+			getRenderObject()->Control_Bone( m_rearLeftTireBone, wheelXfrm );
+
+			wheelXfrm.Make_Identity();
+			wheelXfrm.Rotate_Y(p.turn);
+			wheelXfrm.Adjust_Z_Translation(p.rearRight);
+			getRenderObject()->Capture_Bone( m_rearRightTireBone );
+			getRenderObject()->Control_Bone( m_rearRightTireBone, wheelXfrm );
+		}
+		if (m_midFrontLeftTireBone)
+		{
+			wheelXfrm.Make_Identity();
+			wheelXfrm.Adjust_Z_Translation(p.frontLeft);
+			wheelXfrm.Rotate_Z(p.steer);
+			wheelXfrm.Rotate_Y(p.turn);
+			getRenderObject()->Capture_Bone( m_midFrontLeftTireBone );
+			getRenderObject()->Control_Bone( m_midFrontLeftTireBone, wheelXfrm );
+
+			wheelXfrm.Make_Identity();
+			wheelXfrm.Adjust_Z_Translation(p.frontRight);
+			wheelXfrm.Rotate_Z(p.steer);
+			wheelXfrm.Rotate_Y(p.turn);
+			getRenderObject()->Capture_Bone( m_midFrontRightTireBone );
+			getRenderObject()->Control_Bone( m_midFrontRightTireBone, wheelXfrm );
+		}
+		if (m_midRearLeftTireBone)
+		{
+			wheelXfrm.Make_Identity();
+			wheelXfrm.Rotate_Y(p.turn);
+			wheelXfrm.Adjust_Z_Translation(p.rearLeft);
+			getRenderObject()->Capture_Bone( m_midRearLeftTireBone );
+			getRenderObject()->Control_Bone( m_midRearLeftTireBone, wheelXfrm );
+
+			wheelXfrm.Make_Identity();
+			wheelXfrm.Rotate_Y(p.turn);
+			wheelXfrm.Adjust_Z_Translation(p.rearRight);
+			getRenderObject()->Capture_Bone( m_midRearRightTireBone );
+			getRenderObject()->Control_Bone( m_midRearRightTireBone, wheelXfrm );
+		}
+	}
+}
+
 //-------------------------------------------------------------------------------------------------
 /** Map behavior states into W3D animations. */
 //-------------------------------------------------------------------------------------------------
@@ -404,7 +476,11 @@ void W3DTankTruckDraw::doDrawModule(const Matrix3D* transformMtx)
 	// TheSuperHackers @tweak Update the draw on every WW Sync only.
 	// All calculations are originally catered to a 30 fps logic step.
 	if (WW3D::Get_Sync_Frame_Time() == 0)
+	{
+		if (getRenderObject() != nullptr && getRenderObject() == m_prevRenderObj)
+			uaShowGear();		// UA build: between two of them everything turns on
 		return;
+	}
 
 	const Real ACCEL_THRESHOLD = 0.01f;
 	const Real SIZE_CAP = 2.0f;
@@ -440,68 +516,20 @@ void W3DTankTruckDraw::doDrawModule(const Matrix3D* transformMtx)
 		m_rearWheelRotation = WWMath::Normalize_Angle(m_rearWheelRotation);
 		m_midFrontWheelRotation = m_frontWheelRotation;
 		m_midRearWheelRotation = m_rearWheelRotation;
-
-		Matrix3D wheelXfrm(1);
-		if (m_frontLeftTireBone)
-		{
-			wheelXfrm.Adjust_Z_Translation(wheelInfo->m_frontLeftHeightOffset);
-			wheelXfrm.Rotate_Z(wheelInfo->m_wheelAngle);
-			wheelXfrm.Rotate_Y(m_frontWheelRotation);
-			getRenderObject()->Capture_Bone( m_frontLeftTireBone );
-			getRenderObject()->Control_Bone( m_frontLeftTireBone, wheelXfrm );
-
-			wheelXfrm.Make_Identity();
-			wheelXfrm.Adjust_Z_Translation(wheelInfo->m_frontRightHeightOffset);
-			wheelXfrm.Rotate_Z(wheelInfo->m_wheelAngle);
-			wheelXfrm.Rotate_Y(m_frontWheelRotation);
-			getRenderObject()->Capture_Bone( m_frontRightTireBone );
-			getRenderObject()->Control_Bone( m_frontRightTireBone, wheelXfrm );
-		}
-		if (m_rearLeftTireBone)
-		{
-			wheelXfrm.Make_Identity();
-			wheelXfrm.Rotate_Y(m_rearWheelRotation);
-			wheelXfrm.Adjust_Z_Translation(wheelInfo->m_rearLeftHeightOffset);
-			getRenderObject()->Capture_Bone( m_rearLeftTireBone );
-			getRenderObject()->Control_Bone( m_rearLeftTireBone, wheelXfrm );
-
-			wheelXfrm.Make_Identity();
-			wheelXfrm.Rotate_Y(m_rearWheelRotation);
-			wheelXfrm.Adjust_Z_Translation(wheelInfo->m_rearRightHeightOffset);
-			getRenderObject()->Capture_Bone( m_rearRightTireBone );
-			getRenderObject()->Control_Bone( m_rearRightTireBone, wheelXfrm );
-		}
-		if (m_midFrontLeftTireBone)
-		{
-			wheelXfrm.Make_Identity();
-			wheelXfrm.Adjust_Z_Translation(wheelInfo->m_frontLeftHeightOffset);
-			wheelXfrm.Rotate_Z(wheelInfo->m_wheelAngle);
-			wheelXfrm.Rotate_Y(m_midFrontWheelRotation);
-			getRenderObject()->Capture_Bone( m_midFrontLeftTireBone );
-			getRenderObject()->Control_Bone( m_midFrontLeftTireBone, wheelXfrm );
-
-			wheelXfrm.Make_Identity();
-			wheelXfrm.Adjust_Z_Translation(wheelInfo->m_frontRightHeightOffset);
-			wheelXfrm.Rotate_Z(wheelInfo->m_wheelAngle);
-			wheelXfrm.Rotate_Y(m_midFrontWheelRotation);
-			getRenderObject()->Capture_Bone( m_midFrontRightTireBone );
-			getRenderObject()->Control_Bone( m_midFrontRightTireBone, wheelXfrm );
-		}
-		if (m_midRearLeftTireBone)
-		{
-			wheelXfrm.Make_Identity();
-			wheelXfrm.Rotate_Y(m_midRearWheelRotation);
-			wheelXfrm.Adjust_Z_Translation(wheelInfo->m_rearLeftHeightOffset);
-			getRenderObject()->Capture_Bone( m_midRearLeftTireBone );
-			getRenderObject()->Control_Bone( m_midRearLeftTireBone, wheelXfrm );
-
-			wheelXfrm.Make_Identity();
-			wheelXfrm.Rotate_Y(m_midRearWheelRotation);
-			wheelXfrm.Adjust_Z_Translation(wheelInfo->m_rearRightHeightOffset);
-			getRenderObject()->Capture_Bone( m_midRearRightTireBone );
-			getRenderObject()->Control_Bone( m_midRearRightTireBone, wheelXfrm );
-		}
 	}
+	if (wheelInfo)
+	{
+		UAGearPose pose;
+		pose.turn = m_rearWheelRotation;
+		pose.steer = wheelInfo->m_wheelAngle;
+		pose.frontLeft = wheelInfo->m_frontLeftHeightOffset;
+		pose.frontRight = wheelInfo->m_frontRightHeightOffset;
+		pose.rearLeft = wheelInfo->m_rearLeftHeightOffset;
+		pose.rearRight = wheelInfo->m_rearRightHeightOffset;
+		m_uaGear.step(pose);
+	}
+	m_tracks.drive(obj);
+	uaShowGear();
 
 	Bool wasPowersliding = m_isPowersliding;
 	m_isPowersliding = false;
@@ -599,8 +627,6 @@ void W3DTankTruckDraw::doDrawModule(const Matrix3D* transformMtx)
 			particleSys->setBurstCountMultiplier( velMult.z );
 		}
 	}
-
-	m_tracks.drive(obj);
 }
 
 // ------------------------------------------------------------------------------------------------

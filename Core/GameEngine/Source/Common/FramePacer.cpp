@@ -57,6 +57,7 @@ void prepareSimulationRateForGame(Int rate)
 
 FramePacer* TheFramePacer = nullptr;
 Real FramePacer::UA_Step = 0.0f;
+Bool FramePacer::UA_Smooth = TRUE;
 
 FramePacer::FramePacer()
 {
@@ -112,14 +113,18 @@ void FramePacer::update()
 
 		if (TheGameLogic->hasUpdated())
 		{
-			m_uaPhase = timeScale + clamp(0.0f, m_uaPhase - 1.0f, 0.5f * timeScale);
+			m_uaPhase = timeScale + clamp(0.0f, m_uaPhase - 1.0f, UA_Smooth ? timeScale : 0.5f * timeScale);
 		}
 		else
 		{
 			m_uaPhase += timeScale;
 		}
 		m_uaPhase = min(2.0f, m_uaPhase);
-		m_logicFramePhase = min(1.0f, m_uaPhase);
+		// The step of the match comes after the picture that has passed its end, so that picture was held back at the cap and the next one
+		// leapt: at 120 pictures everything trembled a little all the time, by luck of the start. One picture later, it never gets there.
+		if (timeScale > 0.0f)
+			m_uaLag = UA_Smooth && timeScale < 1.0f ? timeScale : 0.0f;
+		m_logicFramePhase = clamp(0.0f, m_uaPhase - m_uaLag, 1.0f);
 	}
 }
 

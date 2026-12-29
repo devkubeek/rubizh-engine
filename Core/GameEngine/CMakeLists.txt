@@ -1322,10 +1322,12 @@ set(GAMEENGINE_SRC
     Source/GameLogic/System/UAField.cpp
     Source/GameLogic/System/UACrew.cpp
     Source/GameLogic/System/UABlast.cpp
+    Source/GameLogic/System/UABreak.cpp
     Source/GameLogic/System/UACover.cpp
     Source/GameLogic/System/UARescue.cpp
     Source/GameLogic/System/UATourniquet.cpp
     Source/GameLogic/System/UADig.cpp
+    Source/GameLogic/System/UAAmbush.cpp
     Source/GameLogic/System/UAHide.cpp
     Source/GameLogic/System/UALaneCover.cpp
     Source/GameLogic/System/UATactics.cpp
@@ -1355,6 +1357,7 @@ set(GAMEENGINE_SRC
     Source/GameLogic/System/UADrive.cpp
     Source/GameLogic/System/UARide.cpp
     Source/GameLogic/System/UABump.cpp
+    Source/GameLogic/System/UABoard.cpp
     Source/GameLogic/System/UADoorway.cpp
     Source/GameLogic/System/UADroneExport.cpp
     Source/GameLogic/System/UATakeover.cpp

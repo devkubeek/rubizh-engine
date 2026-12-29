@@ -9,6 +9,7 @@
 #include "Common/PlayerList.h"
 #include "Common/SpecialPower.h"
 #include "Common/ThingTemplate.h"
+#include "GameClient/Drawable.h"
 #include "GameClient/ControlBar.h"
 #include "GameClient/Display.h"
 #include "GameClient/DisplayString.h"
@@ -590,6 +591,11 @@ void UAWatch_drawMarks()
 			if (!obj)
 				continue;
 			Coord3D at = *obj->getPosition();
+			if (const Drawable *seen = obj->getDrawable())
+			{
+				const Coord3D shift = seen->uaShift();
+				at.x += shift.x; at.y += shift.y; at.z += shift.z;
+			}
 			at.z += 12.0f + min(30.0f, obj->getGeometryInfo().getMaxHeightAbovePosition());
 			ICoord2D s;
 			if (TheTacticalView->worldToScreenTriReturn(&at, &s) != View::WTS_INSIDE_FRUSTUM || s.x < half || s.x > wide - half || s.y > low)

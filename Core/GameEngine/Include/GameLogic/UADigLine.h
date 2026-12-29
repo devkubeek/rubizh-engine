@@ -12,6 +12,7 @@ class Player;
 enum UADigNo { UADIG_FINE, UADIG_NO_ROAD, UADIG_NO_BASE, UADIG_NO_GATE, UADIG_NO_PLACE, UADIG_NO_TREE, UADIG_NO_MORE };
 
 const Real UADIG_HALF = 11.0f;							///< half the width of the room in it
+const Real UADIG_LIP = 6.8f;							///< the same as it is drawn (tools/dig/trench.py): here a man is over the edge
 const Real UADIG_STEP = 12.0f;							///< from man to man
 
 /// one link: a smooth curve through its knots. Who goes along it has the enemy on his right hand.

@@ -15,10 +15,16 @@
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
 #include "Common/RandomValue.h"
+#include <dlfcn.h>
+#include <deque>
+#include "GameClient/UABlood.h"
 #include "GameClient/FXList.h"
 #include "GameClient/UADigAim.h"
 #include "GameClient/UATacticsAim.h"
 #include "GameLogic/UAHide.h"
+#include "GameLogic/UASight.h"
+#include "GameLogic/UAAmbush.h"
+#include "GameLogic/UABreak.h"
 #include "GameLogic/UALaneCover.h"
 #include "GameLogic/UATactics.h"
 #include "GameClient/UALobby.h"
@@ -141,6 +147,8 @@
 #include "GameLogic/UASuperReset.h"
 #include "GameClient/TerrainVisual.h"
 #include "W3DDevice/GameClient/W3DShroud.h"
+#include "W3DDevice/GameClient/Module/W3DModelDraw.h"
+#include "WW3D2/rendobj.h"
 
 #include <SDL3/SDL.h>
 #include <stdio.h>
@@ -164,6 +172,15 @@ extern SDL_Window *TheSDL3Window;
 
 extern Bool g_uaUnderLamp;
 void uaEarthFlies( const Coord3D &pos, Real radius, Int kind );	// W3DDisplay.cpp
+/// The clock of clouds, rain and grass during a film: the preloaded library of tools/film holds it, a picture takes seconds to draw
+static void uaFilmClock( int on, double ms )
+{
+	typedef void (*Clock)( int, double );
+	static const Clock s_clock = (Clock)dlsym(RTLD_DEFAULT, "ua_film_clock");
+	if (s_clock)
+		s_clock(on, ms);
+}
+
 namespace
 {
 	std::vector<std::string> s_lines;
@@ -178,9 +195,70 @@ namespace
 	Uint64 s_speedFrom = 0;
 	Bool s_read = FALSE, s_starting = FALSE;
 	std::string s_window;
-	Int s_patience = 0, s_shots = 0, s_clip = 0;
+	Int s_patience = 0, s_shots = 0, s_clip = 0, s_filmed = 0;
+	std::deque<std::pair<Int, std::string> > s_during;
 	Real s_glide[6] = {};				// "glide": x y zoom of the camera, and their step for each picture of a clip
 	Real s_follow = 0.0f;
+	struct FilmKey { Real at, v[6]; };		///< picture; angle, pitch, field of view, x, y, zoom
+	std::vector<FilmKey> s_keys;
+	std::string s_track;									///< the keys count from this machine or man
+	Coord3D s_tracked = { 0.0f, 0.0f, 0.0f }, s_trackPace = { 0.0f, 0.0f, 0.0f };
+	Bool s_trackFresh = TRUE;
+
+	/// The camera of a film on a soft line through its keys: at rest at the first and the last one, no corner between them
+	void filmCamera( Real picture, Real passed )
+	{
+		if (s_keys.empty())
+			return;
+		size_t i = 0;
+		while (i + 2 < s_keys.size() && picture >= s_keys[i + 1].at)
+			++i;
+		Real v[6];
+		if (s_keys.size() == 1)
+			for (Int k = 0; k < 6; ++k)
+				v[k] = s_keys[0].v[k];
+		else
+		{
+			const FilmKey &a = s_keys[i], &b = s_keys[i + 1];
+			const Real gap = b.at - a.at, t = max(0.0f, min(1.0f, (picture - a.at) / gap)), t2 = t * t, t3 = t2 * t;
+			for (Int k = 0; k < 6; ++k)
+			{
+				const Real ma = i == 0 ? 0.0f : (b.v[k] - s_keys[i - 1].v[k]) / (b.at - s_keys[i - 1].at) * gap;
+				const Real mb = i + 2 >= s_keys.size() ? 0.0f : (s_keys[i + 2].v[k] - a.v[k]) / (s_keys[i + 2].at - a.at) * gap;
+				v[k] = (2 * t3 - 3 * t2 + 1) * a.v[k] + (t3 - 2 * t2 + t) * ma + (3 * t2 - 2 * t3) * b.v[k] + (t3 - t2) * mb;
+			}
+		}
+		if (!s_track.empty())
+		{
+			for (Drawable *d = TheGameClient->firstDrawable(); d; d = d->getNextDrawable())
+				if (d->getObject() && !d->getObject()->isEffectivelyDead() && strncmp(d->getTemplate()->getName().str(), s_track.c_str(), s_track.size()) == 0)
+				{
+					// a spring without a swing, 0.35 s: the ruts shake the tank, not the camera
+					const Coord3D to = *d->getPosition();
+					if (s_trackFresh)
+					{
+						s_tracked = to;
+						s_trackPace.zero();
+						s_trackFresh = FALSE;
+					}
+					const Real w = 1.0f / 0.35f;
+					s_trackPace.x += ((to.x - s_tracked.x) * w * w - 2.0f * w * s_trackPace.x) * passed;
+					s_trackPace.y += ((to.y - s_tracked.y) * w * w - 2.0f * w * s_trackPace.y) * passed;
+					break;
+				}
+			s_tracked.x += s_trackPace.x * passed;
+			s_tracked.y += s_trackPace.y * passed;
+			v[3] += s_tracked.x;
+			v[4] += s_tracked.y;
+		}
+		TheTacticalView->setAngle(v[0] * PI / 180.0f);
+		TheTacticalView->setPitch(v[1] * PI / 180.0f);
+		TheTacticalView->setFieldOfView(v[2] * PI / 180.0f);
+		Coord3D at;
+		at.set(v[3], v[4], 0.0f);
+		TheTacticalView->lookAt(&at);
+		TheTacticalView->setZoom(v[5]);
+	}
 	Real s_beside = 0.0f;					// "beside": zoom of a camera that goes along with my infantry in the clips
 	Coord3D s_middle = { 0.0f, 0.0f, 0.0f };
 	Bool s_join = FALSE, s_outOfStep = FALSE;
@@ -197,6 +275,135 @@ namespace
 	Int s_find = -1;							// the state of the search to wait for
 	Int s_people = 0;
 	UnsignedInt s_stateAt = 0;
+
+	// "steady": how evenly things go from picture to picture. 0 = like on rails, about 1.5 = thirty jumps a second on a screen of 120
+	Bool s_steady = FALSE;
+	struct Went { Vector3 at, step; Real angle = 0.0f, turned = 0.0f; Int seen = 0; };
+	struct Evenness { double way = 0.0, change = 0.0; Real worst = 0.0f; UnsignedInt when = 0; std::string who; };
+	std::map<std::pair<UnsignedInt, Int>, Went> s_went;
+	std::map<std::string, Evenness> s_even;
+
+	void steadyAdd( const char *what, Real way, Real change, const Object *o )
+	{
+		Evenness &e = s_even[what];
+		e.way += way;
+		e.change += change;
+		if (change > e.worst)
+		{
+			e.worst = change;
+			e.when = TheGameLogic->getFrame();
+			e.who = o->getTemplate()->getName().str();
+		}
+	}
+
+	void steadyTurn( Went &w, Real angle, const char *what, const Object *o, Real most )
+	{
+		const Real turned = stdAngleDiff(angle, w.angle);
+		if (w.seen > 1 && fabsf(turned) < most && fabsf(turned) + fabsf(w.turned) > 0.00002f)
+			steadyAdd(what, fabsf(turned), fabsf(turned - w.turned), o);
+		w.angle = angle;
+		w.turned = w.seen ? turned : 0.0f;
+	}
+
+	void steadyLook()
+	{
+		std::map<std::pair<UnsignedInt, Int>, Went> now;
+		// the clock itself: when it is uneven, everything is
+		static double s_clock = 0.0, s_clockStep = 0.0;
+		const double clock = (double)TheGameLogic->getFrame() + TheFramePacer->getLogicFramePhase(), clockStep = clock - s_clock;
+		if (!s_went.empty() && clockStep < 3.0 && s_clockStep < 3.0)
+		{
+			Evenness &e = s_even["clock"];
+			e.way += fabs(clockStep);
+			e.change += fabs(clockStep - s_clockStep);
+		}
+		s_clock = clock;
+		s_clockStep = clockStep;
+		for (Object *o = TheGameLogic->getFirstObject(); o; o = o->getNextObject())
+		{
+			Drawable *d = o->getDrawable();
+			if (!d || o->isKindOf(KINDOF_IMMOBILE) || o->isKindOf(KINDOF_STRUCTURE) || d->isDrawableEffectivelyHidden() || d->getFullyObscuredByShroud())
+				continue;
+			ICoord2D on;
+			if (TheTacticalView->worldToScreenTriReturn(o->getPosition(), &on) != View::WTS_INSIDE_FRUSTUM)		// what is not drawn stands where the match has it
+				continue;
+			W3DModelDraw *model = nullptr;
+			for (DrawModule **m = d->getDrawModules(); *m && !model; ++m)
+				model = dynamic_cast<W3DModelDraw *>(*m);
+			RenderObjClass *r = model ? model->getRenderObject() : nullptr;
+			if (!r)
+				continue;
+			const Matrix3D at = r->Get_Transform();
+			const auto step = [&]( Int kind ) -> Went & { const auto key = std::make_pair((UnsignedInt)d->getID(), kind); const auto was = s_went.find(key); Went &w = now[key]; if (was != s_went.end()) w = was->second; return w; };
+			const char *kind = o->isKindOf(KINDOF_PROJECTILE) ? "shells and rockets" : o->isKindOf(KINDOF_AIRCRAFT) ? "aircraft" : o->isKindOf(KINDOF_INFANTRY) ? "men" : o->isKindOf(KINDOF_VEHICLE) ? "machines" : "other";
+			Went &w = step(0);
+			const Vector3 went = at.Get_Translation() - w.at;
+			if (w.seen > 1 && went.Length() < 60.0f && went.Length() + w.step.Length() > 0.0005f)
+				steadyAdd(kind, went.Length(), (went - w.step).Length(), o);
+			w.at = at.Get_Translation();
+			w.step = w.seen ? went : Vector3(0, 0, 0);
+			if (o->isKindOf(KINDOF_VEHICLE) && !o->isKindOf(KINDOF_AIRCRAFT))
+				steadyTurn(w, at.Get_Z_Rotation(), "heading of machines", o, 0.5f);
+			++w.seen;
+			Matrix3D back;
+			at.Get_Orthogonal_Inverse(back);
+			const auto local = [&]( Int bone ) { Matrix3D m; Matrix3D::Multiply(back, r->Get_Bone_Transform(bone), &m); return m; };
+			const Int turret = r->Get_Bone_Index("TURRET") ? r->Get_Bone_Index("TURRET") : r->Get_Bone_Index("TURRET01"), wheel = r->Get_Bone_Index("TIRE01");
+			if (turret && o->isKindOf(KINDOF_VEHICLE))
+			{
+				Went &t = step(1);
+				steadyTurn(t, local(turret).Get_Z_Rotation(), "turrets", o, 0.5f);
+				++t.seen;
+			}
+			if (wheel)
+			{
+				Went &t = step(2);
+				const Vector3 x = local(wheel).Get_X_Vector();
+				steadyTurn(t, atan2f(x.Z, x.X), "wheels", o, 0.5f);
+				++t.seen;
+			}
+		}
+		s_went.swap(now);
+	}
+
+	// "wheels": how high the axles are above the ground as it is drawn, in every picture
+	Bool s_wheels = FALSE;
+	struct Axles { double sum = 0.0; Int count = 0, deep = 0; Real low = 1e6f, high = -1e6f; UnsignedInt when = 0; };
+	std::map<std::string, Axles> s_axles;
+
+	void wheelsLook()
+	{
+		for (Object *o = TheGameLogic->getFirstObject(); o; o = o->getNextObject())
+		{
+			Drawable *d = o->getDrawable();
+			ICoord2D on;
+			if (!d || !o->isKindOf(KINDOF_VEHICLE) || o->isKindOf(KINDOF_AIRCRAFT) || o->isEffectivelyDead() || o->getLayer() != LAYER_GROUND || o->isSignificantlyAboveTerrain()
+				|| TheTacticalView->worldToScreenTriReturn(o->getPosition(), &on) != View::WTS_INSIDE_FRUSTUM)
+				continue;
+			W3DModelDraw *model = nullptr;
+			for (DrawModule **m = d->getDrawModules(); *m && !model; ++m)
+				model = dynamic_cast<W3DModelDraw *>(*m);
+			RenderObjClass *r = model ? model->getRenderObject() : nullptr;
+			for (Int i = 1; r && i <= 8; ++i)
+			{
+				const Int bone = r->Get_Bone_Index((std::string("TIRE0") + char('0' + i)).c_str());
+				if (!bone)
+					continue;
+				const Vector3 p = r->Get_Bone_Transform(bone).Get_Translation();
+				const Real up = p.Z - TheTerrainLogic->getGroundHeight(p.X, p.Y) - UABump_height(p.X, p.Y);
+				Axles &a = s_axles[o->getTemplate()->getName().str()];
+				a.sum += up;
+				++a.count;
+				a.deep += up < 1.0f;
+				a.high = max(a.high, up);
+				if (up < a.low)
+				{
+					a.low = up;
+					a.when = TheGameLogic->getFrame();
+				}
+			}
+		}
+	}
 
 	// the match that is being set up: over the network or against bots only
 	GameInfo *lobby()
@@ -550,6 +757,15 @@ void UASelfTest_logic()
 	}
 }
 
+/// a picture is drawn, the match has not gone on yet: afterwards every model stands where the match has it
+void UASelfTest_drawn()
+{
+	if (s_steady && TheGameLogic->isInGame())
+		steadyLook();
+	if (s_wheels && TheGameLogic->isInGame())
+		wheelsLook();
+}
+
 void UASelfTest_update()
 {
 	if (!UASelfTest_on() || !TheGameLogic || !TheShell || !TheFramePacer)
@@ -600,10 +816,15 @@ void UASelfTest_update()
 	UASelfTest_filming = s_clip > 0;
 	if (s_clip > 0)
 	{
+		const Real part = FramePacer::UA_Step > 0.0f ? FramePacer::UA_Step * 30.0f : 1.0f;		// of a logic frame
+		uaFilmClock(1, part * 1000.0 / 30.0);
+		if (getenv("UA_FILM"))
+			fprintf(stderr, "[SELFTEST] PICTURE %d logic %u clock %u\n", s_shots + 1, TheGameLogic->getFrame(), (unsigned)timeGetTime());
+		filmCamera(s_filmed, part / 30.0f);
 		if (s_glide[2] > 0.0f)
 		{
 			for (Int i = 0; i < 3; ++i)
-				s_glide[i] += s_glide[i + 3];
+				s_glide[i] += s_glide[i + 3] * part;
 			Coord3D at;
 			at.set(s_glide[0], s_glide[1], 0.0f);
 			TheTacticalView->lookAt(&at);
@@ -625,9 +846,9 @@ void UASelfTest_update()
 			{
 				sum.x /= many;
 				sum.y /= many;
-				const Real part = 0.12f;
-				s_middle.x += (sum.x - s_middle.x) * part;
-				s_middle.y += (sum.y - s_middle.y) * part;
+				const Real share = 0.12f;
+				s_middle.x += (sum.x - s_middle.x) * share;
+				s_middle.y += (sum.y - s_middle.y) * share;
 				TheTacticalView->lookAt(&s_middle);
 				TheTacticalView->setZoom(s_beside);
 			}
@@ -637,10 +858,18 @@ void UASelfTest_update()
 		{
 			W3DShroud::s_uaFogStep = 0.0f;
 			FramePacer::UA_Step = 0.0f;
+			uaFilmClock(0, 0.0);
 			TheFramePacer->enableLogicTimeScale(TRUE);
 			s_wait = s_beside > 0.0f ? 0 : 3;		// a film goes on after an order
+			s_during.clear();
+			return;
 		}
-		return;
+		// orders in the middle of a film: a new film would leave out some frames of the match, which looks like a jump
+		++s_filmed;
+		if (s_during.empty() || s_filmed < s_during.front().first)
+			return;
+		s_lines.insert(s_lines.begin() + s_next, s_during.front().second);
+		s_during.pop_front();
 	}
 	if (s_wait > 0)
 	{
@@ -926,6 +1155,8 @@ void UASelfTest_update()
 		for (Int i = 0; i < UALOOK_COUNT; ++i)
 			if (name == UALook_name(i))
 				UALook_set(i, x > 0.0f);
+		if (name == "UABlood")
+			UABlood_set(x > 0.0f);
 		if (name == "UASavings")			// skins bent once a picture, fewer copies on the graphics card: the picture has to stay the same
 			UASkins::Keep = UACard::s_save = UALess::On = x > 0.0f;
 		if (name == "UASolid")				// hidden surfaces are not painted (Mac): the picture has to stay the same
@@ -1429,6 +1660,46 @@ void UASelfTest_update()
 		msg->appendObjectIDArgument(INVALID_ID);
 		msg->appendLocationArgument(nowhere);
 	}
+	else if (what == "ambush")		// sum x y r name: machines there, own and of the enemy, with their health | place x y: the growth there | side: does the enemy see the machines of the player | nothing: the state
+	{
+		std::string part, name;
+		line >> part;
+		Coord3D c;
+		c.zero();
+		Real reach = 0.0f;
+		line >> c.x >> c.y >> reach >> name;
+		if (part == "place")
+			fprintf(stderr, "[AMBUSH] growth at %.0f %.0f: %d\n", c.x, c.y, UASight_growth(c, 45.0f));
+		else if (part == "sum")
+		{
+			const Int us = UAHud_side(ThePlayerList->getLocalPlayer());
+			Int n[2] = {}, seen[2] = {};
+			Real health[2] = {};
+			const Object *any[3] = {};			// one player of each side, to ask what he sees
+			for (const Object *o = TheGameLogic->getFirstObject(); o; o = o->getNextObject())
+				if (const Int side = o->getControllingPlayer() ? UAHud_side(o->getControllingPlayer()) : 0)		// not the waves, their player has no side
+					any[side] = o;
+			for (const Object *o = TheGameLogic->getFirstObject(); o; o = o->getNextObject())
+			{
+				const Int side = UAHud_sideOfObject(o);
+				if (side == 0 || o->isEffectivelyDead() || !o->isKindOf(KINDOF_VEHICLE) || o->isKindOf(KINDOF_AIRCRAFT) || UASight_flies(o) || sqr(o->getPosition()->x - c.x) + sqr(o->getPosition()->y - c.y) > sqr(reach))
+					continue;
+				const Int k = side == us ? 0 : 1;
+				++n[k];
+				health[k] += o->getBodyModule()->getHealth();
+				const Object *other = any[3 - side];
+				const Bool shown = other && o->getShroudedStatus(other->getControllingPlayer()->getPlayerIndex()) <= OBJECTSHROUD_PARTIAL_CLEAR;
+				seen[k] += shown ? 1 : 0;
+				const DamageInfo *last = o->getBodyModule()->getLastDamageInfo();
+				const Object *by = last ? TheGameLogic->findObjectByID(last->in.m_sourceID) : nullptr;
+				fprintf(stderr, "[MACHINE] %u %s %s at %.0f %.0f health %.0f%s%s, last hit by %s\n", TheGameLogic->getFrame(), k ? "foe" : "own", o->getTemplate()->getName().str(), o->getPosition()->x, o->getPosition()->y,
+					o->getBodyModule()->getHealth(), shown ? " seen" : "", UAAmbush_hidden(o) ? " hidden" : "", by ? by->getTemplate()->getName().str() : "-");
+			}
+			fprintf(stderr, "[DUEL2] %s frame %u: own %d health %.0f, seen %d; enemy %d health %.0f, seen %d\n", name.c_str(), TheGameLogic->getFrame(), n[0], health[0], seen[0], n[1], health[1], seen[1]);
+		}
+		else
+			UAAmbush_print();
+	}
 	else if (what == "tactic")				// hold | careful | assault [x y [side]] for the selection (assault: the enemy nearest to x y); aim: the button of the assault; places; without a word: what they do
 	{
 		std::string part;
@@ -1450,7 +1721,7 @@ void UASelfTest_update()
 				if (sqr(o->getPosition()->x - c.x) + sqr(o->getPosition()->y - c.y) > sqr(reach) || o->isEffectivelyDead() || !o->getAIUpdateInterface() || UAHud_sideOfObject(o) == 0)
 					continue;
 				const Bool own = UAHud_sideOfObject(o) == us;
-				if (part == "near" && own && UATactics_fits(o) && o->getDrawable())
+				if (part == "near" && own && (UATactics_fits(o) || UAAmbush_fits(o)) && o->getDrawable())
 					TheInGameUI->selectDrawable(o->getDrawable());
 				if (part == "foego" && !own && o->isKindOf(KINDOF_VEHICLE))
 				{
@@ -1476,13 +1747,17 @@ void UASelfTest_update()
 		if (part == "aim")
 			UAHud_aimAssault();
 		else if (part == "places")
+		{
 			UALaneCover_print();
+			UABreak_print();
+		}
 		else if (part == "off" || part == "on")		// the new rules of infantry against tanks and of hiding, this computer only
 			UAHide_test(part == "on");
 		else if (kind == UATACTIC_NONE)
 		{
 			UATactics_print();
 			UAHide_print();
+			UAAmbush_print();
 		}
 		else
 		{
@@ -2809,17 +3084,55 @@ void UASelfTest_update()
 		line >> x;
 		UASelfTest_empty = x != 0;
 	}
+	else if (what == "cam")				// picture, angle, pitch, field of view, x, y, zoom: the camera of the next films goes softly through these keys; "cam off"
+	{
+		FilmKey k;
+		if (!(line >> k.at))
+			s_keys.clear();
+		else
+		{
+			for (Real &v : k.v)
+				line >> v;
+			s_keys.push_back(k);
+		}
+		if (s_keys.size() == 1)
+			filmCamera(0.0f, 0.0f);
+	}
+	else if (what == "track")			// beginning of a name: x y of the keys count from the first such machine; "track" alone: from the map
+	{
+		s_track.clear();
+		line >> s_track;
+		s_trackFresh = TRUE;
+	}
+	else if (what == "during")			// number, order: in the next film after so many pictures
+	{
+		Int after = 0;
+		std::string order;
+		line >> after;
+		std::getline(line >> std::ws, order);
+		s_during.push_back(std::make_pair(after, order));
+	}
+	else if (what == "rate")			// number: from now on so many pictures for a second of the match, in the middle of a film
+	{
+		line >> x;
+		FramePacer::UA_Step = 1.0f / max(30.0f, x);
+		W3DShroud::s_uaFogStep = FramePacer::UA_Step;
+	}
 	else if (what == "clip")			// number: so many frames in a row as pictures, one frame of the logic each. 60 a second make a film at double speed
 	{
 		line >> s_clip;
+		s_filmed = 0;
 		W3DShroud::s_uaFogStep = 1.0f / 60.0f;
 		TheFramePacer->enableLogicTimeScale(FALSE);
 	}
 	else if (what == "film")			// number: so many pictures of a sixtieth of a second each, two for every frame of the logic: what turns or flies is as smooth as on the screen
 	{
 		line >> s_clip;
-		W3DShroud::s_uaFogStep = 1.0f / 60.0f;
-		FramePacer::UA_Step = 1.0f / 60.0f;
+		s_filmed = 0;
+		if (!(line >> x) || x < 30.0f)		// a second number: pictures for a second of the match, 30 to any
+			x = 60.0f;
+		W3DShroud::s_uaFogStep = 1.0f / x;
+		FramePacer::UA_Step = 1.0f / x;
 		TheFramePacer->setLogicTimeScaleFps(30);
 		TheFramePacer->enableLogicTimeScale(TRUE);
 	}
@@ -2957,6 +3270,36 @@ void UASelfTest_update()
 		line >> x;
 		OptionPreferences pref;			// not written
 		UASettings_setBreath(pref, (Int)x);
+	}
+	else if (what == "smooth")			// 0: turrets, wheels, rockets, debris in the thirty steps of the match as before, 1: between them
+	{
+		line >> x;
+		FramePacer::UA_Smooth = x != 0.0f;
+	}
+	else if (what == "steady")			// rate: from here count how evenly everything moves, so many pictures for a second of the match; 0: print it
+	{
+		line >> x;
+		s_steady = x > 0.0f;
+		FramePacer::UA_Step = s_steady ? 1.0f / x : 0.0f;
+		TheFramePacer->setLogicTimeScaleFps(30);
+		TheFramePacer->enableLogicTimeScale(TRUE);
+		for (const auto &e : s_even)
+			fprintf(stderr, "[SELFTEST] STEADY %s: %.3f (way %.1f), worst %.3f %s at %u\n", e.first.c_str(), e.second.way > 0.0 ? e.second.change / e.second.way : 0.0, e.second.way, e.second.worst, e.second.who.c_str(), e.second.when);
+		s_even.clear();
+		s_went.clear();
+	}
+	else if (what == "stand")			// 0: machines on wheels take the slope of the one point under their middle as before, 1: of the ground under the wheels
+	{
+		line >> x;
+		UARide_onWheels = x != 0.0f;
+	}
+	else if (what == "wheels")			// 1: from here look how high the axles are above the ground, 0: print it
+	{
+		line >> x;
+		s_wheels = x != 0.0f;
+		for (const auto &a : s_axles)
+			fprintf(stderr, "[SELFTEST] WHEELS %s: %.2f on average, %.2f %% below 1, lowest %.2f at %u, highest %.2f\n", a.first.c_str(), a.second.sum / a.second.count, 100.0f * a.second.deep / a.second.count, a.second.low, a.second.when, a.second.high);
+		s_axles.clear();
 	}
 	else if (what == "smoothcam")		// 0/1: the stock camera or ours
 	{

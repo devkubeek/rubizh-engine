@@ -8,11 +8,13 @@
 #include "Common/Player.h"
 #include "Common/ThingTemplate.h"
 #include "Common/Xfer.h"
+#include "GameClient/UAHud.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Module/ContainModule.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/TerrainLogic.h"
+#include "GameLogic/UAAmbush.h"
 #include "GameLogic/UAHide.h"
 #include "GameLogic/UASight.h"
 #include "GameLogic/UASightGrid.h"
@@ -29,6 +31,7 @@ namespace
 	Bool s_on = FALSE;
 	UASightGrid s_grid;
 	std::vector<Tree> s_trees;
+	std::vector<Coord3D> s_bushes;				///< also reed. Too low to close the view, tracks do not break them; only for machines in ambush
 	std::vector<std::vector<Int>> s_buckets;	///< trees by place, for the vehicles
 	Int s_bucketsX = 0, s_bucketsY = 0;
 	std::vector<Int> s_fresh;					///< fallen since the last look around
@@ -70,6 +73,7 @@ void UASight_reset()
 	s_on = FALSE;
 	s_grid.reset(0, 0);
 	s_trees.clear();
+	s_bushes.clear();
 	s_buckets.clear();
 	s_fresh.clear();
 	s_bucketsX = s_bucketsY = 0;
@@ -95,8 +99,14 @@ void UASight_newGame( Bool wanted, Bool trees )
 	for (MapObject *o = MapObject::getFirstMapObject(); o && trees; o = o->getNext())
 	{
 		const ThingTemplate *plan = o->getThingTemplate();
-		if (!plan || !plan->isKindOf(KINDOF_OPTIMIZED_TREE) || plan->getTemplateGeometryInfo().getMaxHeightAbovePosition() < TREE_MIN_HEIGHT)
+		if (!plan || !plan->isKindOf(KINDOF_OPTIMIZED_TREE))
 			continue;
+		if (plan->getTemplateGeometryInfo().getMaxHeightAbovePosition() < TREE_MIN_HEIGHT)
+		{
+			if (strstr(plan->getName().str(), "Bush") || strstr(plan->getName().str(), "Reed"))
+				s_bushes.push_back(*o->getLocation());
+			continue;
+		}
 		Tree t;
 		t.at = *o->getLocation();
 		if (t.at.x < 0.0f || t.at.y < 0.0f || t.at.x >= all.hi.x || t.at.y >= all.hi.y)
@@ -110,7 +120,7 @@ void UASight_newGame( Bool wanted, Bool trees )
 	s_on = wanted;
 	s_looks = s_squares = s_closed = s_hidden = 0;
 	s_ms = 0.0f;
-	fprintf(stderr, "[UASIGHT] %s, %d trees\n", s_on ? "on" : "off", (Int)s_trees.size());
+	fprintf(stderr, "[UASIGHT] %s, %d trees, %d bushes\n", s_on ? "on" : "off", (Int)s_trees.size(), (Int)s_bushes.size());
 }
 
 Bool UASight_on()
@@ -142,15 +152,17 @@ Int UASight_eye( const Object *viewer )
 	return viewer->getContainedBy() ? EYE_HOUSE : EYE;
 }
 
-Bool UASight_square( const Coord3D *from, Int eye, Real midX, Real midY, Real size )
+Bool UASight_square( const Coord3D *from, Int eye, Real midX, Real midY, Real size, Int clear )
 {
-	return s_grid.seesSquare(REAL_TO_INT(from->x), REAL_TO_INT(from->y), eye, REAL_TO_INT(midX), REAL_TO_INT(midY), REAL_TO_INT(size));
+	return s_grid.seesSquare(REAL_TO_INT(from->x), REAL_TO_INT(from->y), eye, REAL_TO_INT(midX), REAL_TO_INT(midY), REAL_TO_INT(size), clear);
 }
 
 Bool UASight_hides( const Object *viewer, const Object *target )
 {
-	if (viewer->getControllingPlayer() && UAHide_from(target, viewer->getControllingPlayer()->getPlayerIndex()))
-		return TRUE;																		// behind a wreck or a wall
+	// asked by the side of the object: the player of the waves and of the guns on the map has none
+	const Int side = UAHide_hidden(target) ? UAHud_sideOfObject(viewer) : 0;
+	if (side != 0 && side != UAHud_sideOfObject(target))
+		return TRUE;																		// behind a wreck or a wall, or in ambush
 	if (!UASight_isBlocked(viewer) || UASight_flies(target) || !(target->isKindOf(KINDOF_INFANTRY) || target->isKindOf(KINDOF_VEHICLE)))
 		return FALSE;
 	const Player *player = viewer->getControllingPlayer();
@@ -161,7 +173,7 @@ Bool UASight_hides( const Object *viewer, const Object *target )
 	// too far to see it anyway: the rules of the stock game are enough
 	if (dx * dx + dy * dy > range * range)
 		return FALSE;
-	const Bool hidden = !s_grid.sees(REAL_TO_INT(a->x), REAL_TO_INT(a->y), UASight_eye(viewer), REAL_TO_INT(b->x), REAL_TO_INT(b->y));
+	const Bool hidden = !s_grid.sees(REAL_TO_INT(a->x), REAL_TO_INT(a->y), UASight_eye(viewer), REAL_TO_INT(b->x), REAL_TO_INT(b->y), UAAmbush_lane(viewer));
 	s_hidden += hidden;
 	return hidden;
 }
@@ -173,6 +185,20 @@ Int UASight_treesNear( const Coord3D& at, Real reach )
 	Int n = 0;
 	if (!s_trees.empty())
 		treesNear(at, reach, [&]( Int i ) { n += sqr(s_trees[i].at.x - at.x) + sqr(s_trees[i].at.y - at.y) < sqr(reach) ? 1 : 0; });
+	return n;
+}
+
+Int UASight_growth( const Coord3D& at, Real reach )
+{
+	const Real ground = TheTerrainLogic->getGroundHeight(at.x, at.y), STEP = 15.0f;		// crowns below a cliff hide nobody above it
+	const auto counts = [&]( const Coord3D& g ) {
+		return sqr(g.x - at.x) + sqr(g.y - at.y) < sqr(reach) && fabsf(TheTerrainLogic->getGroundHeight(g.x, g.y) - ground) < STEP;
+	};
+	Int n = 0;
+	if (!s_trees.empty())
+		treesNear(at, reach, [&]( Int i ) { n += counts(s_trees[i].at) ? 1 : 0; });
+	for (const Coord3D& b : s_bushes)
+		n += counts(b) ? 2 : 0;
 	return n;
 }
 
@@ -249,7 +275,7 @@ void UASight_moved( const Object *unit )
 	Real reach = geom.getMajorRadius();
 	if (geom.getGeomType() == GEOMETRY_BOX && reach > geom.getMinorRadius())
 		reach = geom.getMinorRadius();
-	reach += TREE_RADIUS;
+	reach = UAAmbush_treeReach(unit, reach + TREE_RADIUS);
 	const Coord3D pos = *unit->getPosition();
 	treesNear(pos, reach, [&]( Int i )
 	{

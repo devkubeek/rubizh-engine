@@ -21,6 +21,7 @@
 #include "GameLogic/Object.h"
 #include "GameLogic/ScriptEngine.h"
 #include "GameLogic/TerrainLogic.h"
+#include "GameLogic/UAAmbush.h"
 #include "GameLogic/UABlast.h"
 #include "GameLogic/UACover.h"
 #include "GameLogic/UACrew.h"
@@ -31,6 +32,7 @@
 #include "GameLogic/UARescue.h"
 #include "GameLogic/UASight.h"
 #include "GameLogic/UASpecOps.h"
+#include "GameLogic/UASave.h"
 #include "GameLogic/UATactics.h"
 #include "GameLogic/UATrench.h"
 #include "GameLogic/Weapon.h"
@@ -67,6 +69,7 @@ namespace
 	std::map<ObjectID, UnsignedInt> s_hold;						///< men who hold their place now: until this frame they wait for the common fire, 0 = they fire
 	std::set<ObjectID> s_keep;												///< whose way is HOLD: after another order they hold again where it has brought them
 	std::map<ObjectID, UnsignedInt> s_rest;						///< bots: no new tactic before this frame
+	Bool s_loaded = FALSE;														///< the lists come from a saved match
 	Bool s_on = FALSE;
 	Int s_count[UATACTIC_KINDS] = {}, s_bounds = 0, s_struck = 0, s_byBots = 0, s_why[WHYS] = {};		///< self-test
 
@@ -726,6 +729,35 @@ namespace
 	}
 }
 
+void UATactics_xfer( Xfer *xfer )
+{
+	Int count = (Int)s_parties.size();
+	xfer->xferInt(&count);
+	if (xfer->getXferMode() == XFER_LOAD)
+		s_parties.assign((size_t)count, Party());
+	for (Party& p : s_parties)
+	{
+		xfer->xferInt(&p.kind);
+		xfer->xferInt(&p.state);
+		xfer->xferInt(&p.player);
+		UASave_list(xfer, p.half[0]);
+		UASave_list(xfer, p.half[1]);
+		xfer->xferInt(&p.mover);
+		xfer->xferInt(&p.side);
+		xfer->xferInt(&p.leg);
+		xfer->xferObjectID(&p.target);
+		xfer->xferCoord3D(&p.at);
+		UASave_list(xfer, p.way);
+		xfer->xferUnsignedInt(&p.begun);
+		xfer->xferUnsignedInt(&p.since);
+		xfer->xferUnsignedInt(&p.enemy);
+	}
+	UASave_map(xfer, s_hold);
+	UASave_set(xfer, s_keep);
+	UASave_map(xfer, s_rest);
+	s_loaded = xfer->getXferMode() == XFER_LOAD;
+}
+
 //-------------------------------------------------------------------------------------------------
 void UATactics_logicUpdate()
 {
@@ -733,15 +765,19 @@ void UATactics_logicUpdate()
 	static UnsignedInt s_last = 0;
 	if (frame != s_last + 1 || frame < 5)			// another match or a loaded one
 	{
-		s_parties.clear();
-		s_hold.clear();
-		s_rest.clear();
-		s_keep.clear();
+		if (!s_loaded)
+		{
+			s_parties.clear();
+			s_hold.clear();
+			s_rest.clear();
+			s_keep.clear();
+		}
 		s_on = FALSE;
 		s_bounds = s_struck = s_byBots = 0;
 		memset(s_count, 0, sizeof(s_count));
 		memset(s_why, 0, sizeof(s_why));
 	}
+	s_loaded = FALSE;
 	s_last = frame;
 	if (frame % EVERY != 2)
 		return;
@@ -791,6 +827,8 @@ void UATactics_order( Player *player, AIGroup *group, Int kind, ObjectID target,
 		if (obj && obj->getControllingPlayer() == player && ready(obj))
 			men.push_back(obj);
 	}
+	if (kind != UATACTIC_ASSAULT)						// tanks in the group: HOLD = ambush
+		UAAmbush_order(player, ids, kind == UATACTIC_HOLD, men.empty());
 	if (men.empty())
 		return;
 	std::vector<Coord3D> goals;							// where they were going
@@ -855,6 +893,8 @@ void UATactics_order( Player *player, AIGroup *group, Int kind, ObjectID target,
 
 Real UATactics_reach( const Object *obj, Real range )
 {
+	if (obj->isKindOf(KINDOF_VEHICLE))
+		return UAAmbush_reach(obj, range);
 	if (s_hold.empty())
 		return range;
 	const auto it = s_hold.find(obj->getID());
@@ -865,6 +905,8 @@ Real UATactics_reach( const Object *obj, Real range )
 
 Real UATactics_speed( const Object *obj )
 {
+	if (obj->isKindOf(KINDOF_VEHICLE))
+		return UAAmbush_speed(obj);
 	for (const Party& p : s_parties)
 	{
 		if (p.kind != UATACTIC_CAREFUL || p.state != MARCH)
@@ -901,6 +943,8 @@ Bool UATactics_fits( const Object *obj )
 
 Int UATactics_of( const Object *obj )
 {
+	if (obj->isKindOf(KINDOF_VEHICLE))
+		return UAAmbush_holds(obj) ? UATACTIC_HOLD : UATACTIC_NONE;
 	if (!UATactics_fits(obj))
 		return UATACTIC_NONE;
 	const ObjectID id = obj->getID();

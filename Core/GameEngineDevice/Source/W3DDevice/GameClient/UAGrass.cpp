@@ -557,7 +557,7 @@ void UAGrass_draw(CameraClass &camera)
 	radius = radius < 160.0f ? 160.0f : radius > widest ? widest : radius;
 
 	// the list is made again when the view moved, and now and then for the fog of war
-	const unsigned int now = WW3D::Get_Sync_Time();
+	const unsigned int now = WW3D::Get_Logic_Time_Milliseconds();
 	const int kx = (int)floorf(cx / 40.0f), ky = (int)floorf(cy / 40.0f), kr = (int)(radius / 40.0f);
 	const float far_ = sqrtf(((float)kx - builtX) * ((float)kx - builtX) + ((float)ky - builtY) * ((float)ky - builtY)) * 40.0f;
 	const bool jumped = map != builtMap || far_ > radius * 0.6f;

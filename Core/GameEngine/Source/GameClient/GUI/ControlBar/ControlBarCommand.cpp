@@ -61,6 +61,7 @@
 #include "GameClient/UAHud.h"
 #include "GameClient/UAQueue.h"
 #include "GameLogic/UASpecOps.h"
+#include "GameLogic/UAAmbush.h"
 
 
 // PRIVATE DATA ///////////////////////////////////////////////////////////////////////////////////
@@ -1068,6 +1069,10 @@ CommandAvailability ControlBar::getCommandAvailability( const CommandButton *com
 
 	if (obj == nullptr)
 		return COMMAND_HIDDEN;	// probably better than crashing....
+
+	// UA build: panels are shared, artillery and unarmed machines have no use for an ambush
+	if (command->getCommandType() == GUI_COMMAND_UA_HOLD && obj->isKindOf(KINDOF_VEHICLE) && !UAAmbush_fits(obj))
+		return COMMAND_HIDDEN;
 
 	Player *player = obj->getControllingPlayer();
 

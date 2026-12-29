@@ -92,6 +92,7 @@
 #include "GameClient/UAWeather.h"
 #include "GameLogic/UABlast.h"
 #include "GameLogic/UATourniquet.h"
+#include "GameLogic/UABoard.h"
 #include "GameLogic/UADoorway.h"
 #include "GameLogic/UADig.h"
 #include "GameLogic/UAPontoon.h"
@@ -437,7 +438,6 @@ Drawable::Drawable( const ThingTemplate *thingTemplate, DrawableStatusBits statu
 	m_uaDrone = nullptr;
 	m_uaBorn = TheGameLogic ? TheGameLogic->getFrame() : 0;
 	m_uaFrame = 0xfffffff0u;
-	m_uaShift.zero();
 
 	// sanity
 	if( TheGameClient == nullptr || thingTemplate == nullptr )
@@ -469,6 +469,7 @@ Drawable::Drawable( const ThingTemplate *thingTemplate, DrawableStatusBits statu
 	m_hidden = false;
 	m_hiddenByStealth = false;
 	m_uaInside = FALSE;
+	m_uaBoards = FALSE;
 	m_secondMaterialPassOpacity = 0.0f;
 	m_drawableFullyObscuredByShroud = false;
 
@@ -1497,11 +1498,36 @@ void Drawable::flashAsSelected( const RGBColor *color ) ///< drawable takes care
 }
 
 //-------------------------------------------------------------------------------------------------
+/// UA build: how far a thing may come in one step of the match and still be drawn on its way; 0 = it stands or is drawn where it is
+static Real uaReach( const Object *obj )
+{
+	if (!obj || !UAWeather_active())
+		return 0.0f;
+	const Bool shell = obj->isKindOf(KINDOF_PROJECTILE);
+	const Bool troops = !shell && (obj->isKindOf(KINDOF_VEHICLE) || obj->isKindOf(KINDOF_INFANTRY));
+	if (!FramePacer::UA_Smooth)
+		return troops ? 8.0f : 0.0f;
+	if (shell || obj->isKindOf(KINDOF_AIRCRAFT))
+		return 120.0f;
+	if (troops)
+		return 8.0f;
+	// crates, parachutes, wreckage in the air, the gun on another machine
+	return obj->isKindOf(KINDOF_STRUCTURE) && !obj->getContainedBy() ? 0.0f : 40.0f;
+}
+
+/// UA build: put somewhere else, or a wounded man who is rolled over (his pose does the rest): nothing to draw between
+static Bool uaLeaps( const Object *obj, const Matrix3D &from, const Matrix3D &to, Real reach )
+{
+	return (to.Get_Translation() - from.Get_Translation()).Length2() > reach * reach
+		|| (Vector3::Dot_Product(from.Get_X_Vector(), to.Get_X_Vector()) < -0.7f && obj->isKindOf(KINDOF_INFANTRY));
+}
+
+//-------------------------------------------------------------------------------------------------
 void Drawable::uaGlide( Matrix3D *mtx )
 {
-	m_uaShift.zero();
 	const Object *obj = getObject();
-	if (!UAWeather_active() || !obj || obj->isKindOf(KINDOF_PROJECTILE) || !(obj->isKindOf(KINDOF_VEHICLE) || obj->isKindOf(KINDOF_INFANTRY)))
+	const Real reach = uaReach(obj);
+	if (reach <= 0.0f)
 		return;
 	const UnsignedInt frame = TheGameLogic->getFrame();
 	if (frame != m_uaFrame)
@@ -1510,18 +1536,34 @@ void Drawable::uaGlide( Matrix3D *mtx )
 		m_uaFrame = frame;
 	}
 	m_uaTo = *mtx;
-	if (m_uaFrom == m_uaTo)
-		return;
-	const Vector3 a = m_uaFrom.Get_Translation(), b = m_uaTo.Get_Translation();
-	// put somewhere else, or so fast that its smoke would not find it
-	if ((b - a).Length2() > 8.0f * 8.0f)
-		return;
-	// turned round in one step: a wounded man who is rolled over, his pose does the rest
-	if (Vector3::Dot_Product(m_uaFrom.Get_X_Vector(), m_uaTo.Get_X_Vector()) < -0.7f && obj->isKindOf(KINDOF_INFANTRY))
+	if (m_uaFrom == m_uaTo || uaLeaps(obj, m_uaFrom, m_uaTo, reach))
 		return;
 	Matrix3D::Lerp(m_uaFrom, m_uaTo, TheFramePacer->getLogicFramePhase(), *mtx);
-	const Vector3 at = mtx->Get_Translation();
-	m_uaShift.set(at.X - b.X, at.Y - b.Y, at.Z - b.Z);
+}
+
+//-------------------------------------------------------------------------------------------------
+// Counted anew for whoever asks: lamps, bars and marks ask before the thing itself is drawn, and what was true a picture ago would
+// throw them forward at every step of the match.
+Coord3D Drawable::uaShift( Real *turn ) const
+{
+	Coord3D shift;
+	shift.zero();
+	if (turn)
+		*turn = 0.0f;
+	const Object *obj = getObject();
+	const Real reach = uaReach(obj);
+	const UnsignedInt behind = reach > 0.0f ? TheGameLogic->getFrame() - m_uaFrame : 2;
+	if (behind > 1)
+		return shift;
+	const Matrix3D &from = behind == 0 ? m_uaFrom : m_uaTo, &to = *getTransformMatrix();
+	if (from == to || uaLeaps(obj, from, to, reach))
+		return shift;
+	const Real left = 1.0f - TheFramePacer->getLogicFramePhase();
+	const Vector3 way = (from.Get_Translation() - to.Get_Translation()) * left;
+	shift.set(way.X, way.Y, way.Z);
+	if (turn)
+		*turn = stdAngleDiff(from.Get_Z_Rotation(), to.Get_Z_Rotation()) * left;
+	return shift;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1610,7 +1652,7 @@ Bool Drawable::uaGround(Real *pitch, Real *roll, Real *height) const
 	const UARideLean &ride = m_locoInfo->m_uaRide;
 	*pitch = m_locoInfo->m_pitch + ride.bumpPitch;
 	*roll = m_locoInfo->m_roll + ride.bumpRoll;
-	*height = getPosition()->z + ride.lift;
+	*height = getPosition()->z + ride.lift + ride.stand;
 	return TRUE;
 }
 
@@ -2179,6 +2221,16 @@ void Drawable::calcPhysicsXformWheels( const Locomotor *locomotor, PhysicsXformI
 	dot = normal.x * perp.x + normal.y * perp.y;
 	Real groundRoll = dot * (PI/2.0f);
 
+	// UA build: the ground under all four wheels, not the one triangle under the middle
+	UAStand stand = {};
+	const Bool stands = UARide_on(obj) && UARide_onWheels;
+	if (stands)
+	{
+		UARide_stand(this, obj, &stand);
+		groundPitch = stand.pitch;
+		groundRoll = stand.roll;
+	}
+
 	Bool airborne = obj->isSignificantlyAboveTerrain();
 
 	if (airborne)
@@ -2284,7 +2336,8 @@ void Drawable::calcPhysicsXformWheels( const Locomotor *locomotor, PhysicsXformI
 		groundRoll += bumpRoll;
 		info.m_totalPitch += ride.bumpPitch;
 		info.m_totalRoll += ride.bumpRoll;
-		bumpLift = ride.lift;
+		ride.stand += (stand.lift - ride.stand) * 0.6f;
+		bumpLift = ride.lift + ride.stand;
 	}
 
 	if (physics->isMotive())
@@ -2373,6 +2426,25 @@ void Drawable::calcPhysicsXformWheels( const Locomotor *locomotor, PhysicsXformI
 			newInfo.m_rearRightHeightOffset += -rollHeight/2 + rollHeight/4;
 			newInfo.m_rearLeftHeightOffset += SPRING_FACTOR*(rollHeight/3+rollHeight/2);
 			newInfo.m_frontLeftHeightOffset += SPRING_FACTOR*(rollHeight/3+rollHeight/2);
+		}
+		if (stands)
+		{
+			// UA build: every wheel goes to the ground below it, as far as its spring lets it; what is left lifts the hull, so no wheel is ever buried
+			const Real PRESSED = 0.35f, MOST_IN = 1.2f;
+			const Real nose = -stand.length * Sin(info.m_totalPitch), left = -stand.width * Sin(info.m_totalRoll);
+			const Real z = info.m_totalZ + (fabs(pitchHeight) + fabs(rollHeight)) / 4;
+			Real deep = 0.0f, gap[2][2];
+			for (Int i = 0; i < 2; ++i)
+				for (Int j = 0; j < 2; ++j)
+				{
+					gap[i][j] = stand.under[i][j] - (z + (i ? -nose : nose) + (j ? -left : left));
+					deep = max(deep, gap[i][j] - MOST_IN - PRESSED);
+				}
+			info.m_totalZ += deep;
+			newInfo.m_frontLeftHeightOffset = min(MOST_IN, gap[0][0] - deep);
+			newInfo.m_frontRightHeightOffset = min(MOST_IN, gap[0][1] - deep);
+			newInfo.m_rearLeftHeightOffset = min(MOST_IN, gap[1][0] - deep);
+			newInfo.m_rearRightHeightOffset = min(MOST_IN, gap[1][1] - deep);
 		}
 		if (newInfo.m_frontLeftHeightOffset < m_locoInfo->m_wheelInfo.m_frontLeftHeightOffset) {
 			// If it's going down, dampen the movement a bit
@@ -2888,7 +2960,14 @@ void Drawable::draw()
 		}
 	}
 
-	if (m_hidden || m_hiddenByStealth || getFullyObscuredByShroud())
+	Matrix3D boardMtx;
+	const Bool boards = m_hidden && UABoard_shows(getObject(), &boardMtx);		// UA build: he runs round the hull to its door, though he is in it already
+	if (boards != m_uaBoards)
+	{
+		m_uaBoards = boards;
+		updateHiddenStatus();
+	}
+	if ((m_hidden && !boards) || m_hiddenByStealth || getFullyObscuredByShroud())
 		return;	// my, that was easy
 
 	if ( getObject() && !getObject()->isEffectivelyDead() )
@@ -2917,8 +2996,11 @@ void Drawable::draw()
 		applyPhysicsXform(&transformMtx);
 	}
 	UABlast_draw(getObject(), &transformMtx);		// UA build: men thrown by an explosion
-	UADig_sink(getObject(), &transformMtx);		// UA build: men stand in the small trench, not on it
-	const Bool inside = UADoorway_draw(getObject(), &transformMtx);		// UA build: and are not seen before they are in the door of their carrier
+	UABoard_trench(getObject(), &transformMtx);		// UA build: men stand in the small trench, not on it; they jump in and climb out
+	if (boards)
+		transformMtx = boardMtx;
+	const Bool inside = !boards && UADoorway_draw(getObject(), &transformMtx);		// UA build: and are not seen before they are in the door of their carrier
+	UABoard_soften(getObject(), &transformMtx, inside);
 	if (inside != m_uaInside)
 	{
 		m_uaInside = inside;
@@ -2950,7 +3032,7 @@ static Bool computeHealthRegion( const Drawable *draw, IRegion2D& region )
 
 	Coord3D p;
 	obj->getHealthBoxPosition(p);
-	const Coord3D &shift = draw->uaShift();
+	const Coord3D shift = draw->uaShift();
 	p.x += shift.x; p.y += shift.y; p.z += shift.z;
 	ICoord2D screenCenter;
 	if( !TheTacticalView->worldToScreen( &p, &screenCenter ) )
@@ -5030,7 +5112,7 @@ void Drawable::removeFromList(Drawable **pListHead)
 //-------------------------------------------------------------------------------------------------
 void Drawable::updateHiddenStatus()
 {
-	Bool hidden = m_hidden || m_hiddenByStealth || m_uaInside;
+	Bool hidden = (m_hidden && !m_uaBoards) || m_hiddenByStealth || m_uaInside;
 	if( m_hidden || m_hiddenByStealth )
 		TheInGameUI->deselectDrawable( this );
 

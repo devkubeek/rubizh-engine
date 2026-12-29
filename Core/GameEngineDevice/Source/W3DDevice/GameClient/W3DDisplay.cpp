@@ -69,6 +69,7 @@ static void drawFramerateBar();
 #include "Common/GameLOD.h"
 #include "Common/DrawModule.h"
 #include "GameLogic/AIPathfind.h"
+#include "GameLogic/UACover.h"
 #include "GameLogic/UAMenSize.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
 
@@ -2525,9 +2526,11 @@ static const std::vector<UAGroundMark>& uaGroundMarks()
 		}
 		const GeometryInfo &g = o->getGeometryInfo();
 		const Bool man = o->isKindOf(KINDOF_INFANTRY);
-		const Real angle = d->getOrientation(), beside = g.getGeomType() == GEOMETRY_BOX ? g.getMinorRadius() : g.getMajorRadius();
+		Real turn;
+		const Coord3D shift = d->uaShift(&turn);
+		const Real angle = d->getOrientation() + turn, beside = g.getGeomType() == GEOMETRY_BOX ? g.getMinorRadius() : g.getMajorRadius();
 		UAGroundMark m;
-		const Coord3D at = *d->getPosition(), shift = d->uaShift();
+		const Coord3D at = *d->getPosition();
 		m.x = at.x + shift.x;
 		m.y = at.y + shift.y;
 		m.cs = cosf(angle);
@@ -3336,12 +3339,21 @@ static Bool uaBullet( const Coord3D *from, const Coord3D *to, const RGBColor& co
 		s_asked = 0;
 	}
 
+	// a man in cover: many of the bullets meant for him end in what he stands behind, beside him
+	UACoverStop wall;
+	const Bool stopped = chance() < 0.45f && UACover_stop(*to, chance(), chance(), &wall);
+
 	// not every bullet hits the very middle; the low ones go into the ground before the target or behind it
 	const Real wide = chance() < 0.35f ? 9.0f : 3.0f;
 	b[0] += (chance() - 0.5f) * 2.0f * wide;
 	b[1] += (chance() - 0.5f) * 2.0f * wide;
 	b[2] += (chance() - 0.5f) * 0.9f * wide;
 	Vector3 start(a[0], a[1], a[2]), end(b[0], b[1], b[2]), way = end - start, normal = -way;
+	if (stopped)
+	{
+		end.Set(wall.at.x, wall.at.y, wall.at.z);
+		way = end - start;
+	}
 	const Real length = way.Length();
 	if (length < 4.0f)
 		return FALSE;
@@ -3351,7 +3363,34 @@ static Bool uaBullet( const Coord3D *from, const Coord3D *to, const RGBColor& co
 	Int kind = -1;
 	unsigned int on = 0;
 	float local[3] = {}, localNormal[3] = {};
-	if (s_asked < 4)
+	if (stopped)
+	{
+		normal.Set(wall.x, wall.y, 0.0f);
+		kind = wall.stuff == UASTUFF_STRAW ? UAHIT_STRAW : wall.stuff == UASTUFF_WOOD ? UAHIT_WOOD : wall.stuff == UASTUFF_METAL ? UAHIT_ARMOUR : UAHIT_WALL;
+		// the shape of the cover is only a box or a ring: the model itself says where its surface is
+		Bool found = FALSE;
+		if (s_asked < 4)
+		{
+			++s_asked;
+			CastResultStruct result;
+			LineSegClass line(end - way * MIN(length * 0.6f, 30.0f), end + way * 24.0f);
+			RayCollisionTestClass ray(line, &result, COLL_TYPE_ALL, false, false);
+			Vector3 face = normal;
+			if (W3DDisplay::m_3DScene->castRay(ray, FALSE, COLL_TYPE_ALL, &face) && ray.CollidedRenderObj)
+			{
+				const DrawableInfo *info = (const DrawableInfo *)ray.CollidedRenderObj->Get_User_Data();
+				if (info && info->m_drawable && !info->m_drawable->isKindOf(KINDOF_INFANTRY))
+				{
+					end = ray.Ray.Get_P1();
+					normal = face;
+					found = TRUE;
+				}
+			}
+		}
+		if (!found)
+			kind |= UAHIT_NO_MARK;
+	}
+	else if (s_asked < 4)
 	{
 		++s_asked;
 		CastResultStruct result;
@@ -3368,6 +3407,12 @@ static Bool uaBullet( const Coord3D *from, const Coord3D *to, const RGBColor& co
 				end = ray.Ray.Get_P1();
 				normal = face;
 				kind = hit->isKindOf(KINDOF_INFANTRY) ? UAHIT_FLESH : hit->isKindOf(KINDOF_STRUCTURE) ? UAHIT_WALL : UAHIT_ARMOUR;
+				if (kind == UAHIT_ARMOUR && hit->isKindOf(KINDOF_IMMOBILE))		// what lies beside the roads: the first two are burnt machines, the last two hay
+				{
+					const char *name = hit->getTemplate()->getName().str();
+					if (!strncmp(name, "UA_Lane", 7) && name[7] > '2')
+						kind = name[7] >= '7' ? UAHIT_STRAW : UAHIT_WALL;
+				}
 				if (kind == UAHIT_ARMOUR && hit->getObject() && !hit->getObject()->isEffectivelyDead())
 				{
 					on = (unsigned int)hit->getID();
@@ -3401,9 +3446,13 @@ static Bool uaBullet( const Coord3D *from, const Coord3D *to, const RGBColor& co
 		}
 	}
 	const float stop[3] = { end.X, end.Y, end.Z }, face[3] = { normal.X, normal.Y, normal.Z }, light[3] = { colour.red, colour.green * 0.86f, colour.blue * 0.55f };
+	static const Bool s_tell = getenv("UA_PEEK") != nullptr;
+	if (s_tell)
+		fprintf(stderr, "[BULLET] frame %u to %.0f %.0f, ends at %.0f %.0f %.1f, kind %d%s\n", TheGameLogic->getFrame(), to->x, to->y, end.X, end.Y, end.Z, kind & 15, stopped ? kind & UAHIT_NO_MARK ? ", in his cover, no surface" : ", in his cover" : "");
 	const Real seconds = uaMatchSeconds(), flight = MAX(0.03f, (end - start).Length() / 1100.0f);
 	UAShot_fly(a, stop, light, shown != FALSE, seconds, flight);
-	if (kind == UAHIT_WALL)
+	const Int plain = kind < 0 ? kind : kind & ~UAHIT_NO_MARK;
+	if (plain == UAHIT_WALL || plain == UAHIT_WOOD || plain == UAHIT_STRAW)
 		local[2] = ground;
 	if (kind >= 0)
 		UAShot_hit(kind, stop, face, seconds + flight, on, local, localNormal);
@@ -3427,6 +3476,12 @@ void uaDrawEarth()
 	s_uaEarthDrawn = FALSE;
 	g_uaShots.bullet = uaBullet;
 	g_uaShots.gun = uaGun;
+	g_uaShots.burst = []( Bool straw, const Coord3D *at, Real angle, Real halfX, Real halfY, Real height, const Coord3D *blast )
+	{
+		const float a[3] = { at->x, at->y, at->z }, half[2] = { halfX, halfY }, b[3] = { blast->x, blast->y, blast->z };
+		if (UAWeather_active() && UALook_on(UALOOK_BLASTS) && UAShot_seen(a))
+			UAEarth_burst(straw != FALSE, a, angle, half, height, b, uaMatchSeconds(), uaEarthGround);
+	};
 	g_uaShots.blast = []( const Coord3D *at ) { uaEarthFlies(*at, 12.0f, -1); };
 	UAShot_places(uaPlaceOf);
 	W3DView *view = (W3DView *)TheTacticalView;
@@ -3481,7 +3536,7 @@ static void uaGatherMud( CameraClass *camera )
 	static Bool s_warm = FALSE;
 
 	TheW3DPostProcess->setDirty(dirty, 0);
-	const UnsignedInt frame = TheGameLogic ? TheGameLogic->getFrame() : 0, now = timeGetTime() % 3600000u;
+	const UnsignedInt frame = TheGameLogic ? TheGameLogic->getFrame() : 0, now = getenv("UA_FILM") ? frame * 100u / 3u : timeGetTime() % 3600000u;	// a film takes seconds for a picture
 	if (frame < s_lastFrame)
 	{
 		UARuts_clear();		// a new match
@@ -4579,6 +4634,7 @@ static void uaTestShot( W3DDisplay *display )
 	// UA build, self-test: a hidden window has a picture only until it is sent to the screen
 	static Int s_seriesDrawn = 0;
 	static Int s_seriesNumber = 80;
+	UASelfTest_drawn();
 	if (UASelfTest_series > 0 && UASelfTest_shot == 0 && ++s_seriesDrawn % max(1, UASelfTest_every) == 0)
 	{
 		--UASelfTest_series;

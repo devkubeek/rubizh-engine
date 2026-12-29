@@ -15,6 +15,8 @@ struct UAShots
 	/// an effect with a ball of fire that burns no mark into the ground goes off here. Asked of the effect and not of its particles: a slow
 	/// computer leaves most of those out, and the explosion must not go with them
 	void (*blast)( const Coord3D *at );
+	/// a fence (straw FALSE) or hay flies apart, away from the blast. half: of its box, turned by angle
+	void (*burst)( Bool straw, const Coord3D *at, Real angle, Real halfX, Real halfY, Real height, const Coord3D *blast );
 };
 extern UAShots g_uaShots;		///< set by the device, empty without one
 

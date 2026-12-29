@@ -751,6 +751,9 @@ Int RTS3DScene::uaDrawOwn(CameraClass &camera, std::vector<SphereClass> &around)
 		if ((kind != RenderObjClass::CLASSID_HLOD && kind != RenderObjClass::CLASSID_MESH && kind != RenderObjClass::CLASSID_DISTLOD) || camera.Cull_Sphere(ball)
 			|| draw->isDrawableEffectivelyHidden())
 			continue;
+		// nor is the wall of a dug trench one for the men in it: only their legs are hidden, and lines of legs ran over the bags
+		if (draw->isKindOf(KINDOF_INFANTRY) && UADig_height(obj->getPosition()->x, obj->getPosition()->y) != 0.0f)
+			continue;
 		// the earth of a trench under a machine covers the edge of its tracks: that is no thing it is lost behind
 		if (draw->isKindOf(KINDOF_VEHICLE) && !draw->isKindOf(KINDOF_AIRCRAFT))
 		{

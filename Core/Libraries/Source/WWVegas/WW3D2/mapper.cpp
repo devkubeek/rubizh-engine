@@ -108,7 +108,7 @@ void ScaleTextureMapperClass::Calculate_Texture_Matrix(Matrix4x4 &tex_matrix)
 LinearOffsetTextureMapperClass::LinearOffsetTextureMapperClass(const Vector2 &offset_per_sec,
 		const Vector2 & start_offset, bool clamp_fix, const Vector2 &scale, unsigned int stage) :
 	ScaleTextureMapperClass(scale, stage),
-	LastUsedSyncTime(WW3D::Get_Sync_Time()),
+	LastUsedSyncTime(WW3D::Get_Logic_Time_Milliseconds()),
 	StartingUVOffset(start_offset),
 	ClampFix(clamp_fix)
 {
@@ -122,7 +122,7 @@ LinearOffsetTextureMapperClass::LinearOffsetTextureMapperClass(const Vector2 &of
 
 LinearOffsetTextureMapperClass::LinearOffsetTextureMapperClass(const INIClass &ini, const char *section, unsigned int stage) :
 	ScaleTextureMapperClass(ini,section,stage),
-	LastUsedSyncTime(WW3D::Get_Sync_Time())
+	LastUsedSyncTime(WW3D::Get_Logic_Time_Milliseconds())
 {
 	float u_offset_per_sec = ini.Get_Float(section, "UPerSec", 0.0f);
 	float v_offset_per_sec = ini.Get_Float(section, "VPerSec", 0.0f);
@@ -139,7 +139,7 @@ LinearOffsetTextureMapperClass::LinearOffsetTextureMapperClass(const INIClass &i
 LinearOffsetTextureMapperClass::LinearOffsetTextureMapperClass(const LinearOffsetTextureMapperClass & src) :
 	ScaleTextureMapperClass(src),
 	UVOffsetDeltaPerMS(src.UVOffsetDeltaPerMS),
-	LastUsedSyncTime(WW3D::Get_Sync_Time()),
+	LastUsedSyncTime(WW3D::Get_Logic_Time_Milliseconds()),
 	StartingUVOffset(src.StartingUVOffset),
 	ClampFix(src.ClampFix)
 {
@@ -149,12 +149,12 @@ LinearOffsetTextureMapperClass::LinearOffsetTextureMapperClass(const LinearOffse
 void LinearOffsetTextureMapperClass::Reset()
 {
 	Set_Current_UV_Offset(Vector2(0.0f, 0.0f));
-	LastUsedSyncTime = WW3D::Get_Sync_Time();
+	LastUsedSyncTime = WW3D::Get_Logic_Time_Milliseconds();
 }
 
 void LinearOffsetTextureMapperClass::Calculate_Texture_Matrix(Matrix4x4 &tex_matrix)
 {
-	unsigned int delta = WW3D::Get_Sync_Time() - LastUsedSyncTime;
+	unsigned int delta = WW3D::Get_Logic_Time_Milliseconds() - LastUsedSyncTime;
 	float del = (float)delta;
 	float offset_u = CurrentUVOffset.X + UVOffsetDeltaPerMS.X * del;
 	float offset_v = CurrentUVOffset.Y + UVOffsetDeltaPerMS.Y * del;
@@ -186,7 +186,7 @@ void LinearOffsetTextureMapperClass::Calculate_Texture_Matrix(Matrix4x4 &tex_mat
 	// Update state
 	CurrentUVOffset.X = offset_u;
 	CurrentUVOffset.Y = offset_v;
-	LastUsedSyncTime = WW3D::Get_Sync_Time();
+	LastUsedSyncTime = WW3D::Get_Logic_Time_Milliseconds();
 }
 
 // Grid Mapper
@@ -243,7 +243,7 @@ void GridTextureMapperClass::Reset()
 	} else {
 		CurrentFrame = (LastFrame - 1) - Offset;
 	}
-	LastUsedSyncTime = WW3D::Get_Sync_Time();
+	LastUsedSyncTime = WW3D::Get_Logic_Time_Milliseconds();
 }
 
 void GridTextureMapperClass::Calculate_Texture_Matrix(Matrix4x4 &tex_matrix)
@@ -273,7 +273,7 @@ void GridTextureMapperClass::initialize(float fps, unsigned int gridwidth_log2)
 
 	if (LastFrame == 0) LastFrame = (grid_width * grid_width);
 	Offset = Offset % LastFrame;
-	LastUsedSyncTime = WW3D::Get_Sync_Time();
+	LastUsedSyncTime = WW3D::Get_Logic_Time_Milliseconds();
 	GridWidthLog2 = gridwidth_log2;
 	OOGridWidth = 1.0f / (float)(grid_width);
 	if (fps == 0.0f) {
@@ -296,7 +296,7 @@ void GridTextureMapperClass::initialize(float fps, unsigned int gridwidth_log2)
 
 void GridTextureMapperClass::update_temporal_state()
 {
-	unsigned int now = WW3D::Get_Sync_Time();
+	unsigned int now = WW3D::Get_Logic_Time_Milliseconds();
 	unsigned int delta = now - LastUsedSyncTime;
 	Remainder += delta;
 	LastUsedSyncTime = now;
@@ -326,7 +326,7 @@ void GridTextureMapperClass::calculate_uv_offset(float * u_offset, float * v_off
 // HY 5/16/01
 RotateTextureMapperClass::RotateTextureMapperClass(float rad_per_sec, const Vector2 &center, const Vector2 &scale, unsigned int stage) :
 	ScaleTextureMapperClass(scale, stage),
-	LastUsedSyncTime(WW3D::Get_Sync_Time()),
+	LastUsedSyncTime(WW3D::Get_Logic_Time_Milliseconds()),
 	CurrentAngle(0.0f),
 	RadiansPerMilliSec(rad_per_sec/1000.0f),
 	Center(center)
@@ -335,7 +335,7 @@ RotateTextureMapperClass::RotateTextureMapperClass(float rad_per_sec, const Vect
 
 RotateTextureMapperClass::RotateTextureMapperClass(const INIClass &ini, const char *section, unsigned int stage) :
 	ScaleTextureMapperClass(ini, section, stage),
-	LastUsedSyncTime(WW3D::Get_Sync_Time()),
+	LastUsedSyncTime(WW3D::Get_Logic_Time_Milliseconds()),
 	CurrentAngle(0.0f)
 {
 	RadiansPerMilliSec=2*WWMATH_PI*ini.Get_Float(section,"Speed",0.1f)/1000.0f;
@@ -345,7 +345,7 @@ RotateTextureMapperClass::RotateTextureMapperClass(const INIClass &ini, const ch
 
 RotateTextureMapperClass::RotateTextureMapperClass(const RotateTextureMapperClass & src) :
 	ScaleTextureMapperClass(src),
-	LastUsedSyncTime(WW3D::Get_Sync_Time()),
+	LastUsedSyncTime(WW3D::Get_Logic_Time_Milliseconds()),
 	RadiansPerMilliSec(src.RadiansPerMilliSec),
 	CurrentAngle(0.0f),
 	Center(src.Center)
@@ -355,12 +355,12 @@ RotateTextureMapperClass::RotateTextureMapperClass(const RotateTextureMapperClas
 void RotateTextureMapperClass::Reset()
 {
 	CurrentAngle = 0.0f;
-	LastUsedSyncTime = WW3D::Get_Sync_Time();
+	LastUsedSyncTime = WW3D::Get_Logic_Time_Milliseconds();
 }
 
 void RotateTextureMapperClass::Calculate_Texture_Matrix(Matrix4x4 &tex_matrix)
 {
-	unsigned int now = WW3D::Get_Sync_Time();
+	unsigned int now = WW3D::Get_Logic_Time_Milliseconds();
 	unsigned int delta =  now - LastUsedSyncTime;
 	LastUsedSyncTime=now;
 
@@ -386,7 +386,7 @@ void RotateTextureMapperClass::Calculate_Texture_Matrix(Matrix4x4 &tex_matrix)
 // HY 5/16/01
 SineLinearOffsetTextureMapperClass::SineLinearOffsetTextureMapperClass(const Vector3 &uafp, const Vector3 &vafp, const Vector2 &scale, unsigned int stage) :
 	ScaleTextureMapperClass(scale, stage),
-	LastUsedSyncTime(WW3D::Get_Sync_Time()),
+	LastUsedSyncTime(WW3D::Get_Logic_Time_Milliseconds()),
 	UAFP(uafp),
 	VAFP(vafp),
 	CurrentAngle(0.0f)
@@ -395,7 +395,7 @@ SineLinearOffsetTextureMapperClass::SineLinearOffsetTextureMapperClass(const Vec
 
 SineLinearOffsetTextureMapperClass::SineLinearOffsetTextureMapperClass(const INIClass &ini, const char *section, unsigned int stage) :
 	ScaleTextureMapperClass(ini, section, stage),
-	LastUsedSyncTime(WW3D::Get_Sync_Time()),
+	LastUsedSyncTime(WW3D::Get_Logic_Time_Milliseconds()),
 	CurrentAngle(0.0f)
 {
 	UAFP.X = ini.Get_Float(section, "UAmp", 1.0f);
@@ -409,7 +409,7 @@ SineLinearOffsetTextureMapperClass::SineLinearOffsetTextureMapperClass(const INI
 
 SineLinearOffsetTextureMapperClass::SineLinearOffsetTextureMapperClass(const SineLinearOffsetTextureMapperClass & src) :
 	ScaleTextureMapperClass(src),
-	LastUsedSyncTime(WW3D::Get_Sync_Time()),
+	LastUsedSyncTime(WW3D::Get_Logic_Time_Milliseconds()),
 	UAFP(src.UAFP),
 	VAFP(src.VAFP),
 	CurrentAngle(0.0f)
@@ -419,12 +419,12 @@ SineLinearOffsetTextureMapperClass::SineLinearOffsetTextureMapperClass(const Sin
 void SineLinearOffsetTextureMapperClass::Reset()
 {
 	CurrentAngle = 0.0f;
-	LastUsedSyncTime = WW3D::Get_Sync_Time();
+	LastUsedSyncTime = WW3D::Get_Logic_Time_Milliseconds();
 }
 
 void SineLinearOffsetTextureMapperClass::Calculate_Texture_Matrix(Matrix4x4 &tex_matrix)
 {
-	unsigned int now = WW3D::Get_Sync_Time();
+	unsigned int now = WW3D::Get_Logic_Time_Milliseconds();
 	unsigned int delta =  now - LastUsedSyncTime;
 	LastUsedSyncTime=now;
 
@@ -451,7 +451,7 @@ void SineLinearOffsetTextureMapperClass::Calculate_Texture_Matrix(Matrix4x4 &tex
 StepLinearOffsetTextureMapperClass::StepLinearOffsetTextureMapperClass(const Vector2 &step,
 		float steps_per_sec, bool clamp_fix, const Vector2 &scale, unsigned int stage) :
 	ScaleTextureMapperClass(scale, stage),
-	LastUsedSyncTime(WW3D::Get_Sync_Time()),
+	LastUsedSyncTime(WW3D::Get_Logic_Time_Milliseconds()),
 	Step(step),
 	StepsPerMilliSec(steps_per_sec/1000.0f),
 	CurrentStep(0.0f,0.0f),
@@ -462,7 +462,7 @@ StepLinearOffsetTextureMapperClass::StepLinearOffsetTextureMapperClass(const Vec
 
 StepLinearOffsetTextureMapperClass::StepLinearOffsetTextureMapperClass(const INIClass &ini, const char *section, unsigned int stage) :
 	ScaleTextureMapperClass(ini, section, stage),
-	LastUsedSyncTime(WW3D::Get_Sync_Time()),
+	LastUsedSyncTime(WW3D::Get_Logic_Time_Milliseconds()),
 	CurrentStep(0.0f,0.0f),
 	Remainder(0)
 {
@@ -474,7 +474,7 @@ StepLinearOffsetTextureMapperClass::StepLinearOffsetTextureMapperClass(const INI
 
 StepLinearOffsetTextureMapperClass::StepLinearOffsetTextureMapperClass(const StepLinearOffsetTextureMapperClass & src) :
 	ScaleTextureMapperClass(src),
-	LastUsedSyncTime(WW3D::Get_Sync_Time()),
+	LastUsedSyncTime(WW3D::Get_Logic_Time_Milliseconds()),
 	Step(src.Step),
 	StepsPerMilliSec(src.StepsPerMilliSec),
 	CurrentStep(0.0f,0.0f),
@@ -485,14 +485,14 @@ StepLinearOffsetTextureMapperClass::StepLinearOffsetTextureMapperClass(const Ste
 
 void StepLinearOffsetTextureMapperClass::Reset()
 {
-	LastUsedSyncTime = WW3D::Get_Sync_Time();
+	LastUsedSyncTime = WW3D::Get_Logic_Time_Milliseconds();
 	CurrentStep.Set(0.0f,0.0f);
 	Remainder=0;
 }
 
 void StepLinearOffsetTextureMapperClass::Calculate_Texture_Matrix(Matrix4x4 &tex_matrix)
 {
-	unsigned int now = WW3D::Get_Sync_Time();
+	unsigned int now = WW3D::Get_Logic_Time_Milliseconds();
 	unsigned int delta =  now - LastUsedSyncTime;
 	LastUsedSyncTime=now;
 
@@ -534,7 +534,7 @@ void StepLinearOffsetTextureMapperClass::Calculate_Texture_Matrix(Matrix4x4 &tex
 // HY 5/16/01
 ZigZagLinearOffsetTextureMapperClass::ZigZagLinearOffsetTextureMapperClass(const Vector2 &speed, float period, const Vector2 &scale, unsigned int stage) :
 	ScaleTextureMapperClass(scale, stage),
-	LastUsedSyncTime(WW3D::Get_Sync_Time()),
+	LastUsedSyncTime(WW3D::Get_Logic_Time_Milliseconds()),
 	Speed(speed/1000.0f),
 	Period(period*1000.0f),
 	Remainder(0)
@@ -546,7 +546,7 @@ ZigZagLinearOffsetTextureMapperClass::ZigZagLinearOffsetTextureMapperClass(const
 
 ZigZagLinearOffsetTextureMapperClass::ZigZagLinearOffsetTextureMapperClass(const INIClass &ini, const char *section, unsigned int stage) :
 	ScaleTextureMapperClass(ini, section, stage),
-	LastUsedSyncTime(WW3D::Get_Sync_Time()),
+	LastUsedSyncTime(WW3D::Get_Logic_Time_Milliseconds()),
 	Remainder(0)
 {
 	Speed.U = ini.Get_Float(section, "UPerSec", 0.0f)/1000.0f;
@@ -558,7 +558,7 @@ ZigZagLinearOffsetTextureMapperClass::ZigZagLinearOffsetTextureMapperClass(const
 
 ZigZagLinearOffsetTextureMapperClass::ZigZagLinearOffsetTextureMapperClass(const ZigZagLinearOffsetTextureMapperClass & src) :
 	ScaleTextureMapperClass(src),
-	LastUsedSyncTime(WW3D::Get_Sync_Time()),
+	LastUsedSyncTime(WW3D::Get_Logic_Time_Milliseconds()),
 	Speed(src.Speed),
 	Period(src.Period),
 	Half_Period(src.Half_Period),
@@ -568,13 +568,13 @@ ZigZagLinearOffsetTextureMapperClass::ZigZagLinearOffsetTextureMapperClass(const
 
 void ZigZagLinearOffsetTextureMapperClass::Reset()
 {
-	LastUsedSyncTime = WW3D::Get_Sync_Time();
+	LastUsedSyncTime = WW3D::Get_Logic_Time_Milliseconds();
 	Remainder=0;
 }
 
 void ZigZagLinearOffsetTextureMapperClass::Calculate_Texture_Matrix(Matrix4x4 &tex_matrix)
 {
-	unsigned int now = WW3D::Get_Sync_Time();
+	unsigned int now = WW3D::Get_Logic_Time_Milliseconds();
 	unsigned int delta =  now - LastUsedSyncTime;
 	LastUsedSyncTime=now;
 	Remainder+=delta;
@@ -672,7 +672,7 @@ EdgeMapperClass::EdgeMapperClass(unsigned int stage) :
 	TextureMapperClass(stage),
 	VSpeed(0.0f),
 	UseReflect(false),
-	LastUsedSyncTime(WW3D::Get_Sync_Time()),
+	LastUsedSyncTime(WW3D::Get_Logic_Time_Milliseconds()),
 	VOffset(0.0f)
 {
 }
@@ -681,7 +681,7 @@ EdgeMapperClass::EdgeMapperClass(const INIClass &ini, const char *section, unsig
 	TextureMapperClass(stage),
 	VSpeed(0.0f),
 	UseReflect(false),
-	LastUsedSyncTime(WW3D::Get_Sync_Time()),
+	LastUsedSyncTime(WW3D::Get_Logic_Time_Milliseconds()),
 	VOffset(0.0f)
 {
 	VSpeed=ini.Get_Float(section, "VPerSec", 0.0f);
@@ -694,7 +694,7 @@ EdgeMapperClass::EdgeMapperClass(const EdgeMapperClass & src):
 	VSpeed(src.VSpeed),
 	UseReflect(src.UseReflect),
 	VOffset(src.VOffset),
-	LastUsedSyncTime(WW3D::Get_Sync_Time())
+	LastUsedSyncTime(WW3D::Get_Logic_Time_Milliseconds())
 {
 }
 
@@ -718,13 +718,13 @@ void EdgeMapperClass::Apply(int uv_array_index)
 
 void EdgeMapperClass::Reset()
 {
-	LastUsedSyncTime = WW3D::Get_Sync_Time();
+	LastUsedSyncTime = WW3D::Get_Logic_Time_Milliseconds();
 	VOffset = 0.0f;
 }
 
 void EdgeMapperClass::Calculate_Texture_Matrix(Matrix4x4 &tex_matrix)
 {
-	unsigned int now=WW3D::Get_Sync_Time();
+	unsigned int now=WW3D::Get_Logic_Time_Milliseconds();
 
 	float delta=(now-LastUsedSyncTime)*0.001f;
 	LastUsedSyncTime=now;
@@ -904,7 +904,7 @@ void ScreenMapperClass::Apply(int uv_array_index)
 
 void ScreenMapperClass::Calculate_Texture_Matrix(Matrix4x4 &tex_matrix)
 {
-	unsigned int delta = WW3D::Get_Sync_Time() - LastUsedSyncTime;
+	unsigned int delta = WW3D::Get_Logic_Time_Milliseconds() - LastUsedSyncTime;
 	float del = (float)delta;
 	float offset_u = CurrentUVOffset.X + UVOffsetDeltaPerMS.X * del;
 	float offset_v = CurrentUVOffset.Y + UVOffsetDeltaPerMS.Y * del;
@@ -938,13 +938,13 @@ void ScreenMapperClass::Calculate_Texture_Matrix(Matrix4x4 &tex_matrix)
 	// Update state
 	CurrentUVOffset.X = offset_u;
 	CurrentUVOffset.Y = offset_v;
-	LastUsedSyncTime = WW3D::Get_Sync_Time();
+	LastUsedSyncTime = WW3D::Get_Logic_Time_Milliseconds();
 }
 
 RandomTextureMapperClass::RandomTextureMapperClass(float fps, const Vector2 &scale, unsigned int stage):
 	ScaleTextureMapperClass(scale, stage),
 	FPMS(fps/1000.0f),
-	LastUsedSyncTime(WW3D::Get_Sync_Time()),
+	LastUsedSyncTime(WW3D::Get_Logic_Time_Milliseconds()),
 	Speed(0.0f,0.0f),
 	Remainder(0)
 {
@@ -953,7 +953,7 @@ RandomTextureMapperClass::RandomTextureMapperClass(float fps, const Vector2 &sca
 
 RandomTextureMapperClass::RandomTextureMapperClass(const INIClass &ini, const char *section, unsigned int stage):
 	ScaleTextureMapperClass(ini, section, stage),
-	LastUsedSyncTime(WW3D::Get_Sync_Time()),
+	LastUsedSyncTime(WW3D::Get_Logic_Time_Milliseconds()),
 	Remainder(0)
 {
 	FPMS = ini.Get_Float(section, "FPS", 0.0f)/1000.0f;
@@ -965,7 +965,7 @@ RandomTextureMapperClass::RandomTextureMapperClass(const INIClass &ini, const ch
 RandomTextureMapperClass::RandomTextureMapperClass(const RandomTextureMapperClass & src):
 	ScaleTextureMapperClass(src),
 	FPMS(src.FPMS),
-	LastUsedSyncTime(WW3D::Get_Sync_Time()),
+	LastUsedSyncTime(WW3D::Get_Logic_Time_Milliseconds()),
 	Speed(src.Speed),
 	Remainder(0)
 {
@@ -981,13 +981,13 @@ void RandomTextureMapperClass::randomize()
 
 void RandomTextureMapperClass::Reset()
 {
-	LastUsedSyncTime = WW3D::Get_Sync_Time();
+	LastUsedSyncTime = WW3D::Get_Logic_Time_Milliseconds();
 	Remainder=0;
 }
 
 void RandomTextureMapperClass::Calculate_Texture_Matrix(Matrix4x4 &tex_matrix)
 {
-	unsigned int now = WW3D::Get_Sync_Time();
+	unsigned int now = WW3D::Get_Logic_Time_Milliseconds();
 	unsigned int delta=now-LastUsedSyncTime;
 	LastUsedSyncTime=now;
 	Remainder+=delta;
@@ -1031,7 +1031,7 @@ BumpEnvTextureMapperClass::BumpEnvTextureMapperClass(float rad_per_sec, float sc
 		const Vector2 & offset_per_sec, const Vector2 & start_offset, bool clamp_fix,
 		const Vector2 &scale, unsigned int stage) :
 	LinearOffsetTextureMapperClass(offset_per_sec, start_offset, clamp_fix, scale, stage),
-	LastUsedSyncTime(WW3D::Get_Sync_Time()),
+	LastUsedSyncTime(WW3D::Get_Logic_Time_Milliseconds()),
 	CurrentAngle(0.0f),
 	RadiansPerSecond(rad_per_sec),
 	ScaleFactor(scale_factor)
@@ -1040,7 +1040,7 @@ BumpEnvTextureMapperClass::BumpEnvTextureMapperClass(float rad_per_sec, float sc
 
 BumpEnvTextureMapperClass::BumpEnvTextureMapperClass(INIClass &ini, const char *section, unsigned int stage) :
 	LinearOffsetTextureMapperClass(ini, section, stage),
-	LastUsedSyncTime(WW3D::Get_Sync_Time()),
+	LastUsedSyncTime(WW3D::Get_Logic_Time_Milliseconds()),
 	CurrentAngle(0.0f)
 {
 	RadiansPerSecond = 2*WWMATH_PI*ini.Get_Float(section,"BumpRotation",0.0f);
@@ -1049,7 +1049,7 @@ BumpEnvTextureMapperClass::BumpEnvTextureMapperClass(INIClass &ini, const char *
 
 BumpEnvTextureMapperClass::BumpEnvTextureMapperClass(const BumpEnvTextureMapperClass & src) :
 	LinearOffsetTextureMapperClass(src),
-	LastUsedSyncTime(WW3D::Get_Sync_Time()),
+	LastUsedSyncTime(WW3D::Get_Logic_Time_Milliseconds()),
 	CurrentAngle(0.0f),
 	RadiansPerSecond(src.RadiansPerSecond),
 	ScaleFactor(src.ScaleFactor)
@@ -1060,7 +1060,7 @@ void BumpEnvTextureMapperClass::Apply(int uv_array_index)
 {
 	LinearOffsetTextureMapperClass::Apply(uv_array_index);
 
-	unsigned int now = WW3D::Get_Sync_Time();
+	unsigned int now = WW3D::Get_Logic_Time_Milliseconds();
 	unsigned int delta =  now - LastUsedSyncTime;
 	LastUsedSyncTime=now;
 

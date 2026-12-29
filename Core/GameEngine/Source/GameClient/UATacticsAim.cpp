@@ -17,6 +17,7 @@
 #include "GameClient/View.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
+#include "GameLogic/UAAmbush.h"
 #include "GameLogic/UATactics.h"
 
 namespace
@@ -132,6 +133,20 @@ Int UATacticsAim_men() { return (Int)men().size(); }
 
 Int UATacticsAim_now()
 {
+	// machines alone: the button is lit when all of them have the order
+	const DrawableList *all = men().empty() && TheInGameUI ? TheInGameUI->getAllSelectedLocalDrawables() : nullptr;
+	if (all)
+	{
+		Bool any = FALSE;
+		for (const Drawable *d : *all)
+			if (d && d->getObject() && UAAmbush_fits(d->getObject()))
+			{
+				any = TRUE;
+				if (!UAAmbush_holds(d->getObject()))
+					return UATACTIC_NONE;
+			}
+		return any ? (Int)UATACTIC_HOLD : (Int)UATACTIC_NONE;
+	}
 	Int kind = UATACTIC_NONE;
 	for (const Object *m : men())
 	{

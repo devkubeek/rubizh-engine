@@ -43,6 +43,7 @@
 #include "GameLogic/Module/PhysicsUpdate.h"
 #include "GameLogic/Module/StealthUpdate.h"
 #include "GameLogic/Module/TransportContain.h"
+#include "GameLogic/UABoard.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/Weapon.h"
 
@@ -407,7 +408,7 @@ void TransportContain::onRemoving( Object *rider )
 		rider->getAI()->wakeUpAndAttemptToTarget();
 	}
 
-	m_frameExitNotBusy = TheGameLogic->getFrame() + d->m_exitDelay;
+	m_frameExitNotBusy = TheGameLogic->getFrame() + UABoard_between(getObject(), d->m_exitDelay);		// UA build: one after the other through the door
 
 
   if ( d->m_armedRidersUpgradeWeaponSet )

@@ -5,6 +5,9 @@
 
 #include <algorithm>
 
+#include "Common/file.h"
+#include "Common/FileSystem.h"
+#include "Common/GlobalData.h"
 #include "Common/Player.h"
 #include "Common/ThingTemplate.h"
 #include "GameClient/UAHud.h"
@@ -12,6 +15,7 @@
 #include "GameLogic/Object.h"
 #include "GameLogic/TerrainLogic.h"
 #include "GameLogic/UABase.h"
+#include "GameLogic/UACover.h"
 #include "GameLogic/UADig.h"
 #include "GameLogic/UADigLine.h"
 #include "GameLogic/UAMud.h"
@@ -89,6 +93,57 @@ namespace
 		}
 	}
 
+	/// Things baked into the scenery of the map: concrete teeth, wire, wrecks, stones. No object of the rules tells of them, so a table does,
+	/// tools/dig/solids.py; the file is part of the game, the same on every computer.
+	struct Baked
+	{
+		Int cell = 0, w = 0, h = 0;
+		std::vector<UnsignedByte> bits;
+		Bool read = FALSE;
+
+		void load()
+		{
+			read = TRUE;
+			File *file = TheFileSystem->openFile("Data\\UA\\DigSolids.bin", File::READ | File::BINARY);
+			if (!file)
+				return;
+			const Int size = file->size();
+			char *all = file->readEntireAndClose();
+			Int head[4] = { 0, 0, 0, 0 };
+			if (all && size > (Int)sizeof(head))
+				memcpy(head, all, sizeof(head));
+			if (!memcmp(head, "UADS", 4) && head[1] > 0 && head[2] > 0 && head[3] > 0 && head[2] < 8192 && head[3] < 8192 && size >= (Int)sizeof(head) + (head[2] * head[3] + 7) / 8)
+			{
+				bits.assign((const UnsignedByte *)all + sizeof(head), (const UnsignedByte *)all + size);
+				cell = head[1];
+				w = head[2];
+				h = head[3];
+			}
+			delete [] all;
+		}
+
+		Bool near_( const Coord2D& at, Real reach )
+		{
+			if (!read)
+				load();
+			AsciiString map = TheGlobalData->m_mapName;
+			map.toLower();
+			if (!cell || !strstr(map.str(), "ua rubizh 2"))
+				return FALSE;
+			const Int x0 = max(0, (Int)REAL_TO_INT_FLOOR((at.x - reach) / cell)), x1 = min(w - 1, (Int)REAL_TO_INT_FLOOR((at.x + reach) / cell));
+			const Int y0 = max(0, (Int)REAL_TO_INT_FLOOR((at.y - reach) / cell)), y1 = min(h - 1, (Int)REAL_TO_INT_FLOOR((at.y + reach) / cell));
+			for (Int y = y0; y <= y1; ++y)
+				for (Int x = x0; x <= x1; ++x)
+				{
+					const Int i = y * w + x;
+					if ((bits[i >> 3] >> (i & 7) & 1) && sqr((x + 0.5f) * cell - at.x) + sqr((y + 0.5f) * cell - at.y) < sqr(reach))
+						return TRUE;
+				}
+			return FALSE;
+		}
+	};
+	Baked s_baked;
+
 	UADigNo ask( const UADigField& field, const Coord2D& at, const Coord2D& way, const UADigLink *joined )
 	{
 		if (at.x < field.map.lo.x + 60.0f || at.y < field.map.lo.y + 60.0f || at.x > field.map.hi.x - 60.0f || at.y > field.map.hi.y - 60.0f)
@@ -102,6 +157,8 @@ namespace
 		for (const UADigLink *l : field.links)
 			if (l != joined && sqr(l->middle.x - at.x) + sqr(l->middle.y - at.y) < sqr(l->around + APART) && l->holds(at.x, at.y, APART - UADIG_HALF))
 				return UADIG_NO_PLACE;
+		if (s_baked.near_(at, UADIG_HALF + 2.0f))
+			return UADIG_NO_PLACE;
 		Real height[3];
 		for (Int k = -1; k <= 1; ++k)
 		{
@@ -243,6 +300,23 @@ void UADigLine_field( const Player *player, const Coord2D& centre, Real reach, U
 		else if (name.startsWith("UA_Rubizh"))
 			s.reach = max(s.reach, FROM_FORT);
 		field->solids.push_back(s);
+	}
+	// wrecks, heaps, rocks and fences that only the cover knows: circles along the long side of each
+	std::vector<UACoverWall> walls;
+	Coord3D here;
+	here.set(centre.x, centre.y, 0.0f);
+	UACover_scenery(here, reach + 40.0f, walls);
+	for (const UACoverWall& o : walls)
+	{
+		const Bool deep = o.major >= o.minor;
+		const Real wide = deep ? o.minor : o.major, more = max(o.major, o.minor) - wide;
+		const Int n = 1 + (Int)REAL_TO_INT_CEIL(more / 4.0f);
+		for (Int i = 0; i <= n; ++i)
+		{
+			const Real t = more * (2.0f * i / n - 1.0f);
+			const UADigField::Solid s = { point(o.at.x + t * (deep ? o.c : -o.s), o.at.y + t * (deep ? o.s : o.c)), wide + UADIG_HALF + 1.0f, UADIG_NO_PLACE };
+			field->solids.push_back(s);
+		}
 	}
 	UADig_links(side, &field->links, &field->open);
 }

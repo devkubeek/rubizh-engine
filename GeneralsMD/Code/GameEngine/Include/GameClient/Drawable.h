@@ -301,7 +301,7 @@ class Drawable : public Thing,
 
 public:
 
-	const Coord3D &uaShift() const { return m_uaShift; }	///< UA build: from where it is for the game to where it was drawn, see uaGlide
+	Coord3D uaShift( Real *turn = nullptr ) const;	///< UA build: from where it is for the game to where it is drawn at this moment, see uaGlide; turn: the same for its heading
 
 	Drawable( const ThingTemplate *thing, DrawableStatusBits statusBits = DRAWABLE_STATUS_DEFAULT );
 
@@ -337,7 +337,7 @@ public:
 	// note that this is not necessarily the 'get' reflection of setDrawableHidden, since drawables
 	// can spontaneously hide via stealth. (srj)
 	//
-	Bool isDrawableEffectivelyHidden() const { return m_hidden || m_hiddenByStealth; }
+	Bool isDrawableEffectivelyHidden() const { return (m_hidden && !m_uaBoards) || m_hiddenByStealth; }
 	Bool uaInside() const { return m_uaInside; }
 	Bool uaBarPlace( IRegion2D *bar ) const;							///< UA build: where its health bar is drawn; FALSE = it is off the screen
 
@@ -726,7 +726,6 @@ private:
 	void uaGlide( Matrix3D *mtx );	///< UA build: troops move thirty times a second; between two steps of the game they are drawn on their way
 	Matrix3D m_uaFrom, m_uaTo;		///< at the last step of the game and at this one, only for the picture
 	UnsignedInt m_uaFrame;
-	Coord3D m_uaShift;				///< from where it is for the game to where it was drawn
 	struct UADroneMotion *m_uaDrone;	///< UA build: how a drone leans and hums, only for eye and ear; lazily allocated
 	UnsignedInt m_uaBorn;							///< UA build: the step of the game it was made in, a new drone starts its motors
 	friend Bool UADroneMotion_sound( Drawable *draw, struct UADroneSound *sound );
@@ -759,6 +758,7 @@ private:
 	Byte m_selected;						///< drawable is selected or not
 	Bool m_hidden;							///< drawable is "hidden" or not (overrides stealth effects)
 	Bool m_hiddenByStealth;			///< drawable is hidden due to stealth
+	Bool m_uaBoards;						///< UA build: he is in his carrier for the rules, the picture still shows his way to the door
 	Bool m_uaInside;						///< UA build: still in the hull of his carrier, only drawing, not saved
 	Bool m_instanceIsIdentity;	///< If true, instance matrix can be skipped
 	Bool m_drawableFullyObscuredByShroud;	///<drawable is hidden by shroud/fog

@@ -53,7 +53,14 @@ void UADig_views( std::vector<UADigView>& all );
 
 // ---- drawing only
 Real UADig_height( Real x, Real y );										///< of a trench there, as wheels and tracks feel it: its floor and heaps lie above the ground of the game; 0 = none
-void UADig_sink( const Object *obj, Matrix3D *mtx );			///< men stand lower in the trench
+struct UADigEdge
+{
+	Real in, off;																						///< how far inside its edge, below 0 beside it; how far from its middle line
+	Real grown;																							///< 0 to 1
+	Coord2D out;																						///< across, to the side on which he is or which he leaves
+	Bool his, climbing;																			///< he has a place in it; he climbs out
+};
+Bool UADig_edge( const Object *obj, Real x, Real y, UADigEdge *edge );		///< the trench there or within a few units; FALSE = none
 enum { UADIG_RINGS = 17 };																///< bones along the model UA_TrenchLink
 struct UADigShape
 {

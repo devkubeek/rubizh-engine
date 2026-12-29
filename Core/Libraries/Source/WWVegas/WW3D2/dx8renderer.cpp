@@ -2251,7 +2251,7 @@ void DX8TextureCategoryClass::Render()
 				if ( mesh->Get_User_Data() && *(int *)mesh->Get_User_Data() == RenderObjClass::USER_DATA_MATERIAL_OVERRIDE && oldMapper && oldMapper->Mapper_ID() == TextureMapperClass::MAPPER_ID_LINEAR_OFFSET)
 				{	RenderObjClass::Material_Override *matOverride=(RenderObjClass::Material_Override *)mesh->Get_User_Data();
 					oldUVOffsetSyncTime = oldMapper->Get_LastUsedSyncTime();
-					oldMapper->Set_LastUsedSyncTime(WW3D::Get_Sync_Time());	//make sure zero time passes for the mapper.
+					oldMapper->Set_LastUsedSyncTime(WW3D::Get_Logic_Time_Milliseconds());	//make sure zero time passes for the mapper.
 					oldMapper->Get_Current_UV_Offset(oldUVOffset);
 					oldMapper->Set_Current_UV_Offset(matOverride->customUVOffset);
 				}

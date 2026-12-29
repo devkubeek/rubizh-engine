@@ -31,11 +31,21 @@ struct UARideLean
 	Coord3D at = { 0.0f, 0.0f, 0.0f };
 	UnsignedInt frame = 0;					///< of the last step, 0 = none yet
 	Real speed = 0.0f, pull = 0.0f, side = 0.0f, turn = 0.0f, angle = 0.0f, way = 0.0f, lift = 0.0f;	///< units and seconds, radians
+	Real stand = 0.0f;							///< wheels only: how far the ground under the four of them lies above that under the middle
 	Real bumpPitch = 0.0f, bumpPitchRate = 0.0f, bumpRoll = 0.0f, bumpRollRate = 0.0f;	///< wheels only: what craters add
 };
 /// one step of the game: the hull on its springs. onGround: nothing is under the tracks but the ground
 void UARide_lean( const Drawable *draw, const Object *obj, Real topSpeed, Bool onGround, DrawableLocoInfo *info );
 /// the same for wheels, whose springs are those of the rules: only what craters and trenches add. goal = the ground, without the springs
 void UARide_bumps( const Drawable *draw, const Object *obj, UARideLean *ride, Real *goalPitch, Real *goalRoll );
+/// how a machine rests on the ground under its four wheels, craters not counted
+struct UAStand
+{
+	Real pitch, roll, lift;
+	Real length, width;			///< from the middle to the wheels
+	Real under[2][2];				///< the ground under each wheel, craters too, above that under the middle; [front, rear][left, right]
+};
+void UARide_stand( const Drawable *draw, const Object *obj, UAStand *stand );
+extern Bool UARide_onWheels;		///< self-test, word "stand": 0 = the slope of the one point under the middle, as before
 /// share of the recoil of the rules that goes into these softer springs
 Real UARide_kick( const Object *obj );

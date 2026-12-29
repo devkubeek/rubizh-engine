@@ -71,6 +71,7 @@ enum
 #include "Common/PerfTimer.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
+#include "GameLogic/UAAmbush.h"
 #include "GameLogic/ScriptEngine.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
@@ -1432,7 +1433,7 @@ void W3DTreeBuffer::unitMoved(Object *unit)
 	}
 	// Value to assume for the tree radius.
 #define TREE_RADIUS_APPROX 7.0f
-	radius += TREE_RADIUS_APPROX;
+	radius = UAAmbush_treeReach(unit, radius + TREE_RADIUS_APPROX);	// UA build: who goes into ambush breaks only what is under the hull, as in UASight_moved
 
 	Coord3D pos = *unit->getPosition();
 	Real x = pos.x-radius;
