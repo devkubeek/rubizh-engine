@@ -551,11 +551,18 @@ void UAReport_hit( const Object *victim, const Object *damager, const DamageInfo
 		return;
 	if (victim && victim->getID() == s_drone)
 	{
-		if (dead && !in.m_kill && in.m_sourceID != s_drone && s_fate == FLIES)
+		// DETONATED is its own warhead: it has arrived, nobody has shot it down
+		if (dead && !in.m_kill && in.m_deathType != DEATH_DETONATED && in.m_sourceID != s_drone && s_fate == FLIES)
 			s_fate = SHOT;
 		return;
 	}
-	if (!victim || lost <= 0.0f || (in.m_sourceID != s_drone && !(damager && damager->getID() == s_drone)))
+	if (!victim || lost <= 0.0f)
+		return;
+	// a drone of a crew is a projectile, and what it does is put down to the crew (Weapon.cpp): then it counts beside the drone only
+	const Object *drone = TheGameLogic->findObjectByID(s_drone);
+	const Bool byCrew = drone && drone->isKindOf(KINDOF_PROJECTILE) && drone->getProducerID() == in.m_sourceID
+		&& flat(*drone->getPosition(), *victim->getPosition()) < 40.0f + victim->getGeometryInfo().getMajorRadius();
+	if (in.m_sourceID != s_drone && !(damager && damager->getID() == s_drone) && !byCrew)
 		return;
 	// its blast has met others too: they matter only when the target itself was missed. The blast may name them first,
 	// so the target takes the report back whenever its own turn comes
