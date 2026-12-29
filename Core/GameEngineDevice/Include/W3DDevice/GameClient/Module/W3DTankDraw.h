@@ -37,6 +37,7 @@
 #include "W3DDevice/GameClient/Module/W3DModelDraw.h"
 #include "WW3D2/hanim.h"
 #include "WW3D2/rendobj.h"
+#include "W3DDevice/GameClient/UARunningGear.h"
 #include "WW3D2/part_emt.h"
 
 //-------------------------------------------------------------------------------------------------
@@ -81,24 +82,10 @@ protected:
 
 	RenderObjClass *m_prevRenderObj;
 
-	enum TreadType { TREAD_LEFT, TREAD_RIGHT, TREAD_MIDDLE };	//types of treads for different vehicles
-	enum {MAX_TREADS_PER_TANK=4};
-
-	struct TreadObjectInfo
-	{
-		RenderObjClass	*m_robj;	///<sub-object for tread
-		TreadType	m_type;			///<kind of tread
-		RenderObjClass::Material_Override m_materialSettings;	///<used to set current uv scroll amount.
-	};
-
-	TreadObjectInfo m_treads[MAX_TREADS_PER_TANK];
-	Int m_treadCount;
-	Coord3D m_lastDirection;		///< orientation of tank last time it was drawn.
+	UATracks m_tracks;		///< UA build: run by the way driven
 
 	void createTreadEmitters(); ///< Create particle effects for treads.
 	void tossTreadEmitters(); ///< Destroy particle effects for treads.
 
 	void stopMoveDebris(); ///< Stop creating debris from the tank treads.
-	void updateTreadObjects(); ///< Update pointers to sub-objects like treads.
-	void updateTreadPositions(Real uvDelta); ///< Update uv coordinates on each tread.
 };

@@ -56,9 +56,13 @@ public:
 	virtual UpdateSleepTime update() override;
 
 	void doStatusDamage( ObjectStatusTypes status, Real duration );
+	UnsignedInt uaEnds( ObjectStatusTypes status ) const;		///< UA build: frame when this status goes, 0 = not held
 
 protected:
-	ObjectStatusTypes m_statusToHeal;
-	UnsignedInt m_frameToHeal;
-	void clearStatusCondition();
+	// UA build: a mark of the enemy and everything else (own smoke grenade) run beside each other
+	enum { UA_MARK, UA_OTHER, UA_KINDS };
+	ObjectStatusTypes m_statusToHeal[UA_KINDS];
+	UnsignedInt m_frameToHeal[UA_KINDS];
+	void clearStatusCondition( Int kind );
+	UpdateSleepTime sleepTime() const;
 };

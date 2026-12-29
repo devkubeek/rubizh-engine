@@ -45,6 +45,7 @@
 #include "GameClient/GameClient.h"
 #include "GameClient/InGameUI.h"
 #include "GameClient/ParticleSys.h"
+#include "GameClient/UASelfTest.h"
 #include "GameClient/Smudge.h"
 
 #include "GameLogic/GameLogic.h"
@@ -1920,9 +1921,10 @@ Particle *ParticleSystem::createParticle( const ParticleInfo *info,
 		// all particles are being skipped (excluding special fps independent particles at
 		// getMinDynamicParticleSkipPriority())
 		//
-		if( priority < TheGameLODManager->getMinDynamicParticlePriority() ||
+		static const Bool uaAll = UASelfTest_on() && getenv("UA_SELFTEST_ALLFX") != nullptr;	// UA build: a machine too slow for effects films them
+		if( !uaAll && (priority < TheGameLODManager->getMinDynamicParticlePriority() ||
 				(priority < TheGameLODManager->getMinDynamicParticleSkipPriority() &&
-				 TheGameLODManager->isParticleSkipped()) )
+				 TheGameLODManager->isParticleSkipped())) )
 			return nullptr;
 
 		if ( getParticleCount() > 0 && priority == AREA_EFFECT && isFieldParticle() && TheParticleSystemManager->getFieldParticleCount() > (UnsignedInt)TheGlobalData->m_maxFieldParticleCount )

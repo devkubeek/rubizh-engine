@@ -54,6 +54,8 @@
 #include "GameLogic/Module/ProductionUpdate.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/ScriptEngine.h"
+#include "GameLogic/UAShop.h"
+#include "GameLogic/UAGhost.h"
 
 
 // PUBLIC /////////////////////////////////////////////////////////////////////////////////////////
@@ -268,6 +270,10 @@ Bool ProductionUpdate::queueUpgrade( const UpgradeTemplate *upgrade )
 	// get the player
 	Player *player = getObject()->getControllingPlayer();
 
+	// UA build: on Rubizh the shop sells it, a bot that asks a building buys it there
+	if (UAShop_hides( upgrade ))
+		return player->getPlayerType() == PLAYER_COMPUTER && UAShop_buy( player, upgrade );
+
 	// sanity check to make sure we can build this upgrade
 	if( upgrade->getUpgradeType() == UPGRADE_TYPE_PLAYER &&
 			TheUpgradeCenter->canAffordUpgrade( player, upgrade ) == FALSE )
@@ -398,7 +404,7 @@ Bool ProductionUpdate::queueCreateUnit( const ThingTemplate *unitType, Productio
 	// take the cost for the build away from the player
 	Player *player = getObject()->getControllingPlayer();
 	Money *money = player->getMoney();
-	money->withdraw( unitType->calcCostToBuild( player ) );
+	money->withdraw( UAGhost_cost( unitType, player ) );
 
 	// allocate a new production entry
 	ProductionEntry *production = newInstance(ProductionEntry);
@@ -669,7 +675,7 @@ UpdateSleepTime ProductionUpdate::update()
 	// how many total logic frames does it take to produce this unit
 	Int totalProductionFrames;
 	if( production->m_type == PRODUCTION_UNIT )
-		totalProductionFrames = production->m_objectToProduce->calcTimeToBuild( player );
+		totalProductionFrames = UAGhost_frames( production->m_objectToProduce, player );
 	else
 		totalProductionFrames = production->m_upgradeToResearch->calcTimeToBuild( player );
 
@@ -836,9 +842,16 @@ UpdateSleepTime ProductionUpdate::update()
 			}
 			else
 			{
+				// UA build: a plane that is refitted has no way out for a new unit, it becomes one itself
+				const UAGhostState refit = UAGhost_finish( us, production->m_objectToProduce );
+				if( refit == UAGHOST_WAITS )
+				{
+					--production->m_framesUnderConstruction;
+					return UPDATE_SLEEP_NONE;
+				}
 
 				// there is no exit interface, this is an error
-				DEBUG_CRASH( ("Cannot create '%s', there is no ExitUpdate interface defined for producer object '%s'",
+				DEBUG_ASSERTCRASH( refit == UAGHOST_DONE, ("Cannot create '%s', there is no ExitUpdate interface defined for producer object '%s'",
 															production->m_objectToProduce->getName().str(),
 															creationBuilding->getTemplate()->getName().str()) );
 
@@ -1099,7 +1112,7 @@ Bool ProductionUpdate::cancelUnitCreate( ProductionEntry *production )
 
 	// give the player the cost of the object back
 	Money *money = player->getMoney();
-	money->deposit( production->m_objectToProduce->calcCostToBuild( player ), TRUE, FALSE );
+	money->deposit( UAGhost_cost( production->m_objectToProduce, player ), TRUE, FALSE );
 
 	// remove from queue list
 	removeFromProductionQueue( production );

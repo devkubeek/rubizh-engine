@@ -44,6 +44,7 @@
 #include "GameClient/InGameUI.h"
 #include "GameClient/Keyboard.h"
 #include "GameClient/Mouse.h"
+#include "GameClient/UAHud.h"
 #include "GameClient/GlobalLanguage.h"
 
 #include "GameLogic/GameLogic.h"
@@ -505,6 +506,7 @@ Mouse::Mouse()
 	m_tooltipAnimateBackground = TRUE;
 	m_tooltipFillTime = 50;
 	m_tooltipDelayTime = 50;
+	m_uaTooltipOfThing = FALSE;
 
 #define setColor(x, r, g, b, a) { x.red = r; x.green = g; x.blue = b; x.alpha = a; }
 	setColor(m_tooltipColorText, 220, 220, 220, 255);
@@ -869,6 +871,7 @@ void Mouse::setCursorTooltip( UnicodeString tooltip, Int delay, const RGBColor *
 	//DEBUG_LOG(("%d Tooltip: %ls", TheGameClient->getFrame(), tooltip.str()));
 
 	m_isTooltipEmpty = tooltip.isEmpty();
+	m_uaTooltipOfThing = FALSE;
   m_tooltipDelay = delay;
 
 	Bool forceRecalc = FALSE;
@@ -1192,6 +1195,32 @@ void Mouse::drawTooltip()
 			yPos -= /*40 +*/ height;
 		}
 
+		// UA build: in the look of the bar, with room round the words, and above the pointer so that it covers no keys
+		if( UAHud_on() && m_uaTooltipOfThing )
+		{
+			UAHud_drawThingTip( m_currMouse.pos );
+			return;
+		}
+		if( UAHud_on() )
+		{
+			const Int pad = max( 6, REAL_TO_INT( 9.0f * UAHud_barScale() ) );
+			const Int w = width + 2 * pad, h = height + 2 * pad;
+			const Int x = max( 0, min( m_currMouse.pos.x + pad, (Int)m_maxX - w ) );
+			Int y = m_currMouse.pos.y - h - pad;
+			if( y < 0 )
+				y = m_currMouse.pos.y + 3 * pad;
+			TheDisplay->drawFillRect( x, y, w, h, GameMakeColor( 12, 14, 13, 240 ) );
+			TheDisplay->drawOpenRect( x, y, w, h, 1.0f, GameMakeColor( 150, 122, 58, 255 ) );
+			IRegion2D all;
+			all.lo.x = x;
+			all.lo.y = y;
+			all.hi.x = x + w;
+			all.hi.y = y + h;
+			m_tooltipDisplayString->setClipRegion( &all );
+			m_tooltipDisplayString->draw( x + pad, y + pad, GameMakeColor( m_tooltipTextColor.red, m_tooltipTextColor.green, m_tooltipTextColor.blue, 255 ), GameMakeColor( 0, 0, 0, 200 ) );
+			return;
+		}
+
 		Int boxWidth = (m_tooltipAnimateBackground)?(min(width, m_highlightPos)):width;
 
 #define GMC(x) GameMakeColor(x.red, x.green, x.blue, x.alpha)
@@ -1325,6 +1354,8 @@ Int Mouse::getCursorIndex(const AsciiString& name)
 		"PlaceChargeInvalid",
 		"Hack",
 		"ParticleUplinkCannon",
+		"NoAttack",
+		"Board",
 
 	};
 	static_assert(ARRAY_SIZE(CursorININames) == NUM_MOUSE_CURSORS, "Incorrect array size");

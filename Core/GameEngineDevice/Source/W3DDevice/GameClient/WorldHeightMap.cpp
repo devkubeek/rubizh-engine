@@ -1684,11 +1684,13 @@ Int WorldHeightMap::updateTileTexturePositions(Int *edgeHeight)
 				continue;
 			}
 
-			Int xOrigin = TILE_OFFSET/2 + column*(TILE_PIXEL_EXTENT+TILE_OFFSET);
-			Int yOrigin = TILE_OFFSET/2 + row*(TILE_PIXEL_EXTENT+TILE_OFFSET);
+			// UA build: a picture of several tiles lies in the middle of its place. The rest of its place used to stay black below and beside it: seen at a slant from far away the
+			// filter reached it, and thin dark lines lay across the ground. TerrainTextureClass::update fills the whole border.
+			Int xOrigin = width*TILE_OFFSET/2 + column*(TILE_PIXEL_EXTENT+TILE_OFFSET);
+			Int yOrigin = width*TILE_OFFSET/2 + row*(TILE_PIXEL_EXTENT+TILE_OFFSET);
 			m_textureClasses[texClass].positionInTexture.x = xOrigin;
 			m_textureClasses[texClass].positionInTexture.y = yOrigin;
-			Int classHeight = yOrigin + width*TILE_PIXEL_EXTENT+ TILE_OFFSET/2;
+			Int classHeight = yOrigin + width*TILE_PIXEL_EXTENT+ width*TILE_OFFSET/2;
 			if (maxHeight < classHeight) maxHeight = classHeight;
 
 			for (i=0; i<width; i++) {
@@ -2320,6 +2322,16 @@ void WorldHeightMap::setTextureLOD(Int lod)
 		m_terrainTex->setLOD(lod);
 }
 
+void WorldHeightMap::dropLargeTiles()
+{
+	for (Int i=0; i<NUM_SOURCE_TILES; i++) {
+		if (m_sourceTiles[i])
+			m_sourceTiles[i]->dropLarge();
+		if (m_edgeTiles[i])
+			m_edgeTiles[i]->dropLarge();
+	}
+}
+
 TextureClass *WorldHeightMap::getTerrainTexture()
 {
 	if (m_terrainTex == nullptr) {
@@ -2343,6 +2355,8 @@ TextureClass *WorldHeightMap::getTerrainTexture()
 		REF_PTR_RELEASE(m_alphaEdgeTex);
 		m_alphaEdgeTex = MSGNEW("WorldHeightMap_getTerrainTexture") AlphaEdgeTextureClass(pow2Height);
 		m_alphaEdgeHeight = m_alphaEdgeTex->update(this);
+		if (m_dropTiles)
+			dropLargeTiles();
 
 		//Generate lookup table for determining triangle order in each terrain cell.
 		//Not the best place to put this but getAlphaUVData() requires a valid terrain

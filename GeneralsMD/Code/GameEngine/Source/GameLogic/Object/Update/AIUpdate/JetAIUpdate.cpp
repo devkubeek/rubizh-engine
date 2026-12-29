@@ -35,6 +35,7 @@
 #include "Common/ThingTemplate.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/GameClient.h"
+#include "GameLogic/UASandbox.h"
 #include "GameLogic/ExperienceTracker.h"
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/Module/BodyModule.h"
@@ -100,6 +101,8 @@ void JetAIUpdate::setFlag( FlagType f, Bool v)
 //-------------------------------------------------------------------------------------------------
 Bool JetAIUpdate::isOutOfSpecialReloadAmmo() const
 {
+	if (UASandbox_on())		// UA build: no airfield to return to, UASandbox.cpp loads the jets in the air
+		return false;
 	const Object* jet = getObject();
 	// if we have at least one special reload weapon,
 	// AND all such weapons are out of ammo,
@@ -2070,7 +2073,7 @@ UpdateSleepTime JetAIUpdate::update()
 			setLastCommandSource( CMD_FROM_AI );
 			getStateMachine()->setState(RETURNING_FOR_LANDING);
 		}
-		else if (m_returnToBaseFrame  == 0 && d->m_returnToBaseIdleTime > 0 && getFlag(ALLOW_AIR_LOCO))
+		else if (m_returnToBaseFrame  == 0 && d->m_returnToBaseIdleTime > 0 && !UASandbox_on() && getFlag(ALLOW_AIR_LOCO))
 		{
 			m_returnToBaseFrame = now + d->m_returnToBaseIdleTime;
 		}

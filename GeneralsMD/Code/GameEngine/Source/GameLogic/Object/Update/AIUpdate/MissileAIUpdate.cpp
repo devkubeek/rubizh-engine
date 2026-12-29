@@ -44,6 +44,10 @@
 #include "GameLogic/Object.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/TerrainLogic.h"
+#include "GameClient/UASelfTest.h"
+#include "GameLogic/UADroneShot.h"
+#include "GameLogic/UAJammer.h"
+#include "GameClient/UAWatch.h"
 #include "GameLogic/Weapon.h"
 
 #include "GameClient/Drawable.h"
@@ -245,6 +249,15 @@ void MissileAIUpdate::projectileFireAtObjectOrPosition( const Object *victim, co
 	dir.Normalize();
 	dir.Z += 2*zFactor;
 	dir.Normalize();
+	// UA build: the hand of an FPV crew points level or down, and most of their drones flew into the ground a few steps away.
+	// They all start upwards, towards the target
+	if( UADroneShot_isFpv( obj->getTemplate() ) && dir.Z < 0.7f )
+	{
+		dir.X = dx / xyDist;
+		dir.Y = dy / xyDist;
+		dir.Z = 1.0f;
+		dir.Normalize();
+	}
 	PhysicsBehavior* physics = getObject()->getPhysics();
 	if (physics && initialVelToUse > 0)
 	{
@@ -305,7 +318,7 @@ Bool MissileAIUpdate::projectileHandleCollision( Object *other )
 	if (projectileIsArmed() == false)
 		return true;
 
-	if (other==nullptr) {
+	if (other==nullptr && !uaFalls()) {
 		// we hit the ground.  Check to see if we hit something unexpected.
 		Coord3D goal = *getGoalPosition();
 		Coord3D pos = *obj->getPosition();
@@ -322,7 +335,12 @@ Bool MissileAIUpdate::projectileHandleCollision( Object *other )
 		}
 	}
 
-	if (other != nullptr)
+	if (other != nullptr && uaFalls())		// UA build: whoever lies below, friend or foe
+	{
+		if (other->isKindOf(KINDOF_PROJECTILE) || other->isKindOf(KINDOF_AIRCRAFT) || other->isEffectivelyDead())
+			return true;
+	}
+	else if (other != nullptr)
 	{
  		Object *projectileLauncher = TheGameLogic->findObjectByID( projectileGetLauncherID() );
 
@@ -370,6 +388,15 @@ Bool MissileAIUpdate::projectileHandleCollision( Object *other )
 				}
 			}
 		}
+	}
+
+	if (UASelfTest_on() && UAJammer_isDrone(obj->getTemplate()))		// where a drone ended, and on what
+	{
+		const Object *from = TheGameLogic->findObjectByID(m_launcherID);
+		const Coord3D *at = obj->getPosition();
+		fprintf(stderr, "[FPV] frame %u: %s %u goes off at %.0f %.0f, %.0f above the ground, on %s, %.0f from its crew%s\n", TheGameLogic->getFrame(), obj->getTemplate()->getName().str(), (UnsignedInt)obj->getID(),
+			at->x, at->y, obj->getHeightAboveTerrain(), other ? other->getTemplate()->getName().str() : "the ground", from ? sqrtf(sqr(at->x - from->getPosition()->x) + sqr(at->y - from->getPosition()->y)) : -1.0f,
+			other && other->getID() == m_victimID ? ", its target" : "");
 	}
 
 	// collided with something... blow'd up!
@@ -693,6 +720,13 @@ UpdateSleepTime MissileAIUpdate::update()
 		}
 	}
 
+	uaTryJammer();
+	if (uaFalls() && (getObject()->getHeightAboveTerrain() < 0.5f || m_stateTimestamp + 6 * LOGICFRAMES_PER_SECOND < TheGameLogic->getFrame()))
+	{
+		projectileHandleCollision(nullptr);
+		return UPDATE_SLEEP_NONE;
+	}
+
 	if (newPos.z < 0)
 	{
 		// we ended up under the world.  go away.
@@ -806,6 +840,70 @@ void MissileAIUpdate::setFramesTillCountermeasureDiversionOccurs( UnsignedInt fr
 {
 	UnsignedInt now = TheGameLogic->getFrame();
 	m_framesTillDecoyed = now + frames;
+}
+
+//-------------------------------------------------------------------------------------------------
+// UA build: a drone near a machine with a jammer (UAJammer.cpp) gets one roll; on a miss it flies to the ground beside it.
+//-------------------------------------------------------------------------------------------------
+void MissileAIUpdate::uaTryJammer()
+{
+	const Real NEAR_ENOUGH = 90.0f;		// the FPV drone starts its dive at 45
+	if( m_uaJammerRolled || m_isJammed || !m_isTrackingTarget || (m_state != IGNITION && m_state != ATTACK_NOTURN && m_state != ATTACK) )
+		return;
+	Object *me = getObject();
+	const Object *victim = TheGameLogic->findObjectByID( m_victimID );
+	if( !victim || UAJammer_chance( me->getTemplate(), victim ) <= 0
+			|| ThePartitionManager->getDistanceSquared( me, victim, FROM_CENTER_2D ) > sqr( NEAR_ENOUGH ) )
+		return;
+	m_uaJammerRolled = TRUE;
+
+	Real blast = 0.0f;
+	if( m_detonationWeaponTmpl )
+	{
+		const WeaponBonus none;
+		blast = max( m_detonationWeaponTmpl->getPrimaryDamageRadius( none ), m_detonationWeaponTmpl->getSecondaryDamageRadius( none ) );
+	}
+	Coord3D beside;
+	if( !UAJammer_misses( me->getTemplate(), victim, me->getPosition(), blast, &beside ) )
+		return;
+
+	// the same steps as projectileNowJammed, to a place beside the machine instead of a random one
+	me->setModelConditionState( MODELCONDITION_JAMMED );
+	getStateMachine()->setGoalObject( nullptr );
+	aiMoveToPosition( &beside, CMD_FROM_AI );
+	m_isTrackingTarget = FALSE;
+	m_originalTargetPos = beside;
+	m_victimID = INVALID_ID;
+	UAJammer_say( victim );
+	UAWatch_jammed( me );
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool MissileAIUpdate::uaFalls() const
+{
+	return m_state == DEAD && m_isJammed && UADroneShot_isFpv( getObject()->getTemplate() ) && !getObject()->isEffectivelyDead()
+		&& !getObject()->testStatus( OBJECT_STATUS_MISSILE_KILLING_SELF );
+}
+
+//-------------------------------------------------------------------------------------------------
+void MissileAIUpdate::uaFall()
+{
+	Object *me = getObject();
+	me->setModelConditionState( MODELCONDITION_JAMMED );
+	me->clearStatus( MAKE_OBJECT_STATUS_MASK( OBJECT_STATUS_BRAKING ) );
+	// a goal straight below, or it would go on after its victim
+	Coord3D below = *me->getPosition();
+	below.z = TheTerrainLogic->getGroundHeight( below.x, below.y );
+	getStateMachine()->setGoalObject( nullptr );
+	aiMoveToPosition( &below, CMD_FROM_AI );
+	setCurrentVictim( nullptr );
+	m_isTrackingTarget = FALSE;
+	m_originalTargetPos = below;
+	m_victimID = INVALID_ID;
+	m_isJammed = TRUE;
+	m_isArmed = TRUE;
+	switchToState( DEAD );
+	doDeadState();
 }
 
 //-------------------------------------------------------------------------------------------------

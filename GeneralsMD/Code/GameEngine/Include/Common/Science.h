@@ -30,6 +30,7 @@
 #pragma once
 
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
+#include "GameClient/UALabelText.h"
 #include "Common/Overridable.h"
 #include "Common/NameKeyGenerator.h"
 #include "Common/UnicodeString.h"
@@ -54,8 +55,8 @@ class ScienceInfo : public Overridable
 
 private:
 	ScienceType						m_science;
-	UnicodeString					m_name;
-	UnicodeString					m_description;
+	UALabelText						m_name;
+	UALabelText						m_description;
 	ScienceVec						m_rootSciences;			// this is calced at runtime, NOT read from INI
 	ScienceVec						m_prereqSciences;
 	Int										m_sciencePurchasePointCost;

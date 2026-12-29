@@ -77,6 +77,7 @@ PivotClass::PivotClass(const PivotClass& that) :
 #endif
 {
 	memcpy(Name, that.Name, sizeof(Name));
+	UAAlone = that.UAAlone;
 #ifdef LAZY_CAP_MTX_ALLOC
 	if (that.CapTransformPtr != nullptr)
 	{
@@ -91,6 +92,7 @@ PivotClass& PivotClass::operator=(const PivotClass& that)
 	if (this != &that)
 	{
 		memcpy(Name, that.Name, sizeof(Name));
+		UAAlone = that.UAAlone;
 		Parent = that.Parent;
 		BaseTransform = that.BaseTransform;
 		Transform = that.Transform;
@@ -126,6 +128,9 @@ void PivotClass::Capture_Update()
 #else
 	const Matrix3D* ct = &CapTransform;
 #endif
+
+	if (UAAlone && Parent)
+		Matrix3D::Multiply(Parent->Transform, BaseTransform, &Transform);		// without what the animation did to it
 
 	if ( WorldSpaceTranslation )
 	{

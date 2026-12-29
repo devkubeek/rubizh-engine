@@ -47,8 +47,8 @@ struct AIStrategyDescriptor
 {
 	AIStrategyType type;
 	const char *id;
-	const wchar_t *displayName;
-	const wchar_t *challengeLabel;
+	const wchar_t *(*displayName)();	// UA build: asked each time, the language can change
+	const wchar_t *(*challengeLabel)();
 	Int slotState;
 	char wireCode;
 	Bool skirmishEnabled;

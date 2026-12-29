@@ -41,7 +41,16 @@
 #include "Common/NameKeyGenerator.h"
 #include "GameNetwork/NetworkInterface.h"
 #include "GameNetwork/UAPause.h"
+#include "GameClient/UASelfTest.h"
+#include "GameNetwork/UADirect.h"
+#include "GameNetwork/UALead.h"
+#include "GameNetwork/UARelay.h"
+#include "GameNetwork/UAReturn.h"
+#include "GameNetwork/UASteps.h"
+#include "GameClient/UAEnd.h"
+#include "GameClient/UATablet.h"
 #include "GameClient/InGameUI.h"
+#include "GameClient/UALang.h"
 #include "GameClient/Mouse.h"
 #include "GameNetwork/udp.h"
 #include "GameNetwork/Transport.h"
@@ -49,6 +58,7 @@
 #include "GameClient/Shell.h"
 #include "Common/CRCDebug.h"
 #include "GameLogic/GameLogic.h"
+#include "GameLogic/UATakeover.h"
 
 #include "Common/RandomValue.h"
 
@@ -178,6 +188,8 @@ public:
 	virtual void setSawCRCMismatch() override;
 #endif
 	virtual Bool sawCRCMismatch() override { return m_sawCRCMismatch; }
+	virtual void uaLetGo() override;
+	virtual AsciiString uaLeaveState() override;
 	virtual Bool isPlayerConnected( Int playerID ) override;
 
 	virtual void notifyOthersOfCurrentFrame() override;														///< Tells all the other players what frame we are on.
@@ -345,7 +357,10 @@ void Network::init()
 	// GeneralsX @feature Codex 22/11/2026 Start all peers with the same one-second command horizon and tick rate.
 	m_frameRate = LOGICFRAMES_PER_SECOND;
 	m_runAhead = clamp<Int>(MIN_RUNAHEAD, m_frameRate, MAX_FRAMES_AHEAD / 2);
-	m_lastExecutionFrame = m_runAhead - 1; // subtract 1 since we're starting on frame 0
+	UASteps_reset();
+	UASteps_state(m_frameRate, m_runAhead);
+	UALead_reset(12);	// steps, until the others have told more
+	m_lastExecutionFrame = m_runAhead + 1;	// UA build: the frames up to here are open for nobody, also when his own lead is shorter
 	m_lastFrameCompleted = m_runAhead - 1; // subtract 1 since we're starting on frame 0
 	m_frameDataReady = FALSE;
 	m_isStalling = FALSE;
@@ -508,7 +523,7 @@ void Network::GetCommandsFromCommandList() {
 }
 
 Int Network::getExecutionFrame() {
-	Int logicFrame = TheGameLogic->getFrame() + m_runAhead;
+	Int logicFrame = TheGameLogic->getFrame() + (UALead_steps() ? UALead_steps() : m_runAhead);	// UA build: a lead of his own
 	if (logicFrame > m_lastExecutionFrame) {
 		m_lastExecutionFrame = logicFrame;
 		return (logicFrame);
@@ -547,6 +562,7 @@ void Network::updateLogicFrame()
 			// Send command counts for all the frames we can.
 			for (Int i = m_lastFrameCompleted + 1; i < executionFrame; ++i) {
 				m_conMgr->processFrameTick(i);
+				UALead_sent(i);
 				//DEBUG_LOG(("Network::processCommand - calling processFrameTick for frame %d", i));
 				m_lastFrameCompleted = i;
 			}
@@ -664,6 +680,7 @@ void Network::processFrameSynchronizedNetCommand(NetCommandRef *msg) {
 		} else {
 			DEBUG_LOG(("Network::processFrameSynchronizedNetCommand - Client left the game on frame %d", TheGameLogic->getFrame()));
 		}
+		UAEnd_step("player %d is out of the network, own %d", (Int)((NetPlayerLeaveCommandMsg *)cmdMsg)->getLeavingPlayerID(), (Int)(retval == PLAYERLEAVECODE_LOCAL));
 	}
 	else if (cmdMsg->getNetCommandType() == NETCOMMANDTYPE_RUNAHEAD) {
 		NetRunAheadCommandMsg *netmsg = (NetRunAheadCommandMsg *)cmdMsg;
@@ -685,10 +702,12 @@ void Network::processRunAheadCommand(NetRunAheadCommandMsg *msg) {
 	if (frameGrouping < 1) {
 		frameGrouping = 1; // Having a value less than 1 doesn't make sense.
 	}
-	if (frameGrouping > 500) {
-		frameGrouping = 500; // Max of a half a second.
+	// UA build: it was half a second. The wait counts as latency, so orders waited longer, so packets waited longer again.
+	if (frameGrouping > UASteps_packetWaitMs()) {
+		frameGrouping = UASteps_packetWaitMs();
 	}
 	m_conMgr->setFrameGrouping(frameGrouping);
+	UASteps_state(m_frameRate, m_runAhead);
 }
 
 void Network::processDestroyPlayerCommand(NetDestroyPlayerCommandMsg *msg)
@@ -708,6 +727,7 @@ void Network::processDestroyPlayerCommand(NetDestroyPlayerCommandMsg *msg)
 		const Bool transferAssets = TRUE;
 #endif
 		msg->appendBooleanArgument(transferAssets);
+		msg->appendIntegerArgument(UATAKEOVER_AWAY);		// UA build: a bot leads his army
 		msg->friend_setPlayerIndex(pPlayer->getPlayerIndex());
 		TheCommandList->appendMessage(msg);
 	}
@@ -715,6 +735,8 @@ void Network::processDestroyPlayerCommand(NetDestroyPlayerCommandMsg *msg)
 	DEBUG_LOG(("Saw DestroyPlayer from %d about %d for frame %d on frame %d", msg->getPlayerID(), msg->getPlayerIndex(),
 		msg->getExecutionFrame(), TheGameLogic->getFrame()));
 }
+
+static int64_t uaClock();
 
 /**
  * Service queues, process message stream, etc
@@ -748,6 +770,15 @@ void Network::update()
 
 	liteupdate();
 
+	// UA build: the clock of this match, for the lead of the orders
+	if (m_localStatus == NETLOCALSTATUS_INGAME && !UAPause_isResting()) {
+		const int64_t late = uaClock() - m_nextFrameTime, step = m_perfCountFreq / max(1, m_frameRate);
+		if (late >= 0) {
+			UALead_wanted(TheGameLogic->getFrame());
+		}
+		UALead_update(TheGameLogic->getFrame(), clamp(-1.0f, (Real)((double)late / step), 1.0f));
+	}
+
 	if (m_localStatus == NETLOCALSTATUS_LEFT) {
 		// || (m_localStatus == NETLOCALSTATUS_LEAVING)) {
 		endOfGameCheck();
@@ -757,11 +788,12 @@ void Network::update()
 		// If all the commands are ready for the next frame...
 		m_conMgr->handleAllCommandsReady();
 //		DEBUG_LOG(("Network::update - frame %d is ready", TheGameLogic->getFrame()));
-		if (UAPause_blocksFrame(TheGameLogic->getFrame())) {
+		if (m_localStatus != NETLOCALSTATUS_POSTGAME && UAPause_blocksFrame(TheGameLogic->getFrame())) {
 			// UA build: the game is paused by a player; hold this frame on every peer.
 		}
 		else if (timeForNewFrame()) {
 			// This needs to come after any other pre-frame execution checks as this changes the timing variables.
+			UALead_done(TheGameLogic->getFrame());
 			RelayCommandsToCommandList(TheGameLogic->getFrame());	// Put the commands for the next frame on TheCommandList.
 			m_frameDataReady = TRUE; // Tell the GameEngine to run the commands for the new frame.
 		}
@@ -814,6 +846,19 @@ void Network::endOfGameCheck() {
 	}
 }
 
+static int64_t uaClock()
+{
+	int64_t now;
+#ifdef _WIN32
+	QueryPerformanceCounter((LARGE_INTEGER *)&now);
+#else
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	now = static_cast<int64_t>(ts.tv_sec) * 1000000000 + ts.tv_nsec;
+#endif
+	return now;
+}
+
 Bool Network::timeForNewFrame() {
 	// GeneralsX @bugfix GitHubCopilot 27/04/2026 Keep network frame pacing in nanoseconds on Linux
 	int64_t curTime;
@@ -831,7 +876,10 @@ Bool Network::timeForNewFrame() {
 	 * to avoid being frozen by spikes in network lag.  This will happen if another user's computer is
 	 * running too far behind us, so we need to slow down to let them catch up.
 	 */
-	if (m_conMgr != nullptr) {
+	if (UALead_steps()) {
+		frameDelay += (int64_t)(frameDelay * (double)UALead_pull());	// UA build: all clocks side by side
+	}
+	else if (m_conMgr != nullptr) {
 		Real cushion = m_conMgr->getMinimumCushion();
 		Real runAheadPercentage = m_runAhead * (TheGlobalData->m_networkRunAheadSlack / (Real)100.0); // If we are at least 50% into our slack, we need to slow down.
 		if (cushion < runAheadPercentage) {
@@ -849,9 +897,11 @@ Bool Network::timeForNewFrame() {
 //		DEBUG_LOG(("Allowing a new frame, frameDelay = %I64d, curTime - m_nextFrameTime = %I64d", frameDelay, curTime - m_nextFrameTime));
 
 //		if (m_nextFrameTime + frameDelay < curTime) {
-		if ((m_nextFrameTime + (2 * frameDelay)) < curTime) {
+		// UA build: a slow picture may bring several steps, so time is given up only when there is more to do than that
+		const Int steps = UASteps_allowed();
+		if ((m_nextFrameTime + ((steps + 1) * frameDelay)) < curTime) {
 			// If we get too far behind on our framerate we need to reset the nextFrameTime thing.
-			m_nextFrameTime = curTime;
+			m_nextFrameTime = curTime - (steps - 1) * frameDelay;
 //			DEBUG_LOG(("Initializing m_nextFrameTime to %I64d", m_nextFrameTime));
 		} else {
 			// Set the soonest possible starting time for the next frame.
@@ -1010,6 +1060,30 @@ void Network::quitGame() {
 	DEBUG_LOG(("Network::quitGame - quitting game..."));
 }
 
+AsciiString Network::uaLeaveState()
+{
+	static const char *const NAMES[] = { "before the match", "in the match", "leaving", "has left", "after the match" };
+	AsciiString out;
+	out.format("network: %s%s%s", m_localStatus >= 0 && m_localStatus < (Int)ARRAY_SIZE(NAMES) ? NAMES[m_localStatus] : "?",
+		UAPause_isActive() ? ", paused" : "", m_sawCRCMismatch ? ", out of step" : "");
+	if (m_conMgr != nullptr)
+		out.concat(m_conMgr->uaWaitsFor(TheGameLogic->getFrame()));
+	return out;
+}
+
+/**
+ * UA build: like quitGame, but the player has given up his army before (UAMoment.cpp), nothing blows up a second time.
+ * A pause of the others does not hold him either.
+ */
+void Network::uaLetGo()
+{
+	if (m_localStatus != NETLOCALSTATUS_POSTGAME && m_conMgr != nullptr)
+		m_conMgr->quitGame();
+	m_localStatus = NETLOCALSTATUS_POSTGAME;
+	UAPause_goesOn();
+	TheGameLogic->exitGame();
+}
+
 void Network::selfDestructPlayer(Int index)
 {
 	m_playersToDisconnect.push_back(index);
@@ -1118,13 +1192,23 @@ static UnsignedInt s_uaPauseFrame = 0;     // frame every peer holds; 0 = not pa
 static UnsignedInt s_uaResumeAt = 0;       // wall clock (ms) at which a requested resume happens; 0 = none
 static Bool s_uaPauseShown = FALSE;        // the local client has frozen sound and animations
 static Int s_uaLastShownSecond = -1;
-static const UnsignedInt UA_PAUSER_ONLY_MS = 60000;                            // the first minute only the one who paused can resume
+static const UnsignedInt UA_PAUSER_ONLY_MS = 60000;                            // for the first minute the pause belongs to the side that made it
+static const UnsignedInt UA_FOE_TRY_MS = 10000;                                // in that minute an enemy may try once in so many ms ...
+static const Int UA_FOE_CHANCE = 2;                                            // ... and has so many percent
+static const Int UA_PAUSES_EACH = 3;                                           // for one player in one match; waiting for somebody who is gone is free
+static const UnsignedInt UA_PAUSE_GAP_MS = 60000;                              // between two pauses of the same player
+static Int s_uaMyPauses = 0;               // decided by the sender, like everything here
+static UnsignedInt s_uaMyLastPause = 0, s_uaMyLastTry = 0;
+static UnsignedInt s_uaWaitSince = 0;      // the battle stands because somebody does not answer; 0 = it does not
+static Bool s_uaOwnLine = FALSE;           // and it is this computer that has no connection
 static UnsignedInt s_uaPausedAtMs = 0;     // wall clock when the current pause was announced
 static Bool s_uaPausedByMe = FALSE;        // the current pause was requested by this client
 static Bool s_uaSendingMine = FALSE;       // set while this client's own pause request is processed locally
 static UnicodeString s_uaPauser;           // name of the player who paused
 static const wchar_t *UA_PAUSE_CMD = L"\x7fUAPAUSE ";
 static const wchar_t *UA_PLAY_CMD = L"\x7fUAPLAY";
+struct UAPauser { UnicodeString name; Int count; UnsignedInt last; };
+static UAPauser s_uaPausers[MAX_SLOTS];    // how many pauses everybody has used: who comes back with a new game gets no new ones
 
 static UnsignedInt uaNowMs()
 {
@@ -1141,6 +1225,122 @@ void UAPause_reset()
 	s_uaPausedByMe = FALSE;
 	s_uaSendingMine = FALSE;
 	s_uaPauser.clear();
+	for (UAPauser &p : s_uaPausers)
+	{
+		p.name.clear();
+		p.count = 0;
+		p.last = 0;
+	}
+	s_uaMyPauses = 0;
+	s_uaMyLastPause = s_uaMyLastTry = 0;
+	s_uaWaitSince = 0;
+	s_uaOwnLine = FALSE;
+}
+
+/// the one who paused is on the side of this player
+static Bool uaPauserIsOurs()
+{
+	const Player *me = ThePlayerList ? ThePlayerList->getLocalPlayer() : nullptr;
+	for (Int i = 0; me && i < MAX_SLOTS; ++i)
+	{
+		Player *p = ThePlayerList->getPlayerFromSlotIndex(i);
+		if (p && p != me && p->getPlayerDisplayName() == s_uaPauser)
+			return me->getRelationship(p->getDefaultTeam()) == ALLIES;
+	}
+	return FALSE;
+}
+
+Bool UAPause_isResting()
+{
+	return s_uaPauseShown;
+}
+
+Bool UAPause_waits(UnsignedInt sinceMs)
+{
+	s_uaWaitSince = sinceMs ? sinceMs : 1;
+	// not the others are gone, this computer was: they get time to answer before anybody is let go here
+	static UnsignedInt broken = 0;
+	if (UARelay_enabled() && UARelay_state() != UARELAY_ONLINE && !UADirect_all())
+		broken = uaNowMs();
+	s_uaOwnLine = broken != 0 && uaNowMs() - broken < UALINE_BACK_MS;
+	if (!s_uaOwnLine)
+		broken = 0;
+	// "go on" said while he is away: the frame of the pause was never reached, so nobody else would end it
+	if (s_uaPauseFrame != 0 && !s_uaPauseShown && s_uaResumeAt != 0 && (Int)(uaNowMs() - s_uaResumeAt) >= 0)
+	{
+		s_uaPauseFrame = 0;
+		s_uaResumeAt = 0;
+		s_uaLastShownSecond = -1;
+	}
+	for (Int i = 0; i < MAX_SLOTS; ++i)
+		if (UAReturn_restarted(i))			// he is on the way with a new game, nothing will come from the old one
+			return FALSE;
+	return (s_uaPauseFrame != 0 || s_uaOwnLine) && uaNowMs() - sinceMs < UAWAIT_MOST_MS;
+}
+
+void UAPause_waitOver(Bool out)
+{
+	if (out && !s_uaPauseShown && !UAReturn_isOpen())		// on his way back: the pause goes on
+		s_uaPauseFrame = s_uaResumeAt = 0;
+	s_uaWaitSince = 0;
+	s_uaOwnLine = FALSE;
+}
+
+UAPauseCommand UAPause_command(const UnicodeString &text)
+{
+	const wchar_t *t = text.str();
+	if (t == nullptr)
+		return UAPAUSE_NONE;
+	return wcsncmp(t, UA_PAUSE_CMD, wcslen(UA_PAUSE_CMD)) == 0 ? UAPAUSE_STOP : wcsncmp(t, UA_PLAY_CMD, wcslen(UA_PLAY_CMD)) == 0 ? UAPAUSE_PLAY : UAPAUSE_NONE;
+}
+
+/// "free" = made while the battle waits for somebody, not counted
+static UnicodeString uaPauseLine(Bool isFree)
+{
+	// Peers can run at most run-ahead frames past this client, so this frame is still ahead of every one of them.
+	const UnsignedInt frame = TheGameLogic->getFrame() + (TheNetwork ? TheNetwork->getRunAhead() : 0) + UA_PAUSE_DELAY_FRAMES;
+	UnicodeString text;
+	text.format(L"%ls%u%ls", UA_PAUSE_CMD, frame, isFree ? L" free" : L"");
+	return text;
+}
+
+static Bool uaPauseIsFree(const UnicodeString &text)
+{
+	return wcsstr(text.str(), L" free") != nullptr;
+}
+
+UnicodeString UAPause_refit(const UnicodeString &text)
+{
+	return UAPause_command(text) == UAPAUSE_STOP ? uaPauseLine(uaPauseIsFree(text)) : text;
+}
+
+void UAPause_used(const UnicodeString &playerName, Int &count, UnsignedInt &agoMs)
+{
+	count = 0;
+	agoMs = 0;
+	for (const UAPauser &p : s_uaPausers)
+		if (p.count > 0 && p.name == playerName)
+		{
+			count = p.count;
+			agoMs = uaNowMs() - p.last;
+		}
+}
+
+void UAPause_setUsed(Int count, UnsignedInt agoMs)
+{
+	s_uaMyPauses = count;
+	s_uaMyLastPause = count > 0 ? uaNowMs() - agoMs : 0;
+	if (UASelfTest_on())
+		fprintf(stderr, "[SELFTEST] PAUSE used %d, the last %u s ago\n", count, agoMs / 1000);
+}
+
+void UAPause_goesOn()
+{
+	if (s_uaPauseShown && TheGameLogic)
+		TheGameLogic->setGamePaused(FALSE);
+	s_uaPauseFrame = s_uaResumeAt = 0;
+	s_uaPauseShown = FALSE;
+	s_uaLastShownSecond = -1;
 }
 
 Bool UAPause_isActive()
@@ -1150,31 +1350,54 @@ Bool UAPause_isActive()
 
 void UAPause_toggleRequest()
 {
-	if (TheNetwork == nullptr || TheGameLogic == nullptr)
+	if ((TheNetwork == nullptr && !UAReturn_live()) || TheGameLogic == nullptr)
 		return;
 	UnicodeString text;
-	if (s_uaPauseFrame != 0)
+	if (s_uaPauseFrame == 0 && UAReturn_stands())		// he came while the others were resting
+		text = UA_PLAY_CMD;
+	else if (s_uaPauseFrame != 0)
 	{
 		if (s_uaResumeAt != 0)
 			return;   // already counting down to go on
 		// decided by the sender only, so every peer still accepts the same resume message
-		UnsignedInt held = uaNowMs() - s_uaPausedAtMs;
-		if (!s_uaPausedByMe && held < UA_PAUSER_ONLY_MS)
+		const UnsignedInt now = uaNowMs(), held = now - s_uaPausedAtMs;
+		if (!s_uaPausedByMe && held < UA_PAUSER_ONLY_MS && !uaPauserIsOurs())
 		{
-			if (TheInGameUI)
-				TheInGameUI->message(UnicodeString(L"\u0417\u043d\u044f\u0442\u0438 \u043f\u0430\u0443\u0437\u0443 \u043c\u043e\u0436\u0435 \u0442\u0456\u043b\u044c\u043a\u0438 %ls, \u0449\u0435 %d \u0441."), s_uaPauser.str(), (Int)((UA_PAUSER_ONLY_MS - held + 999) / 1000));
-			return;
+			// like in Dota: an enemy may press, it hardly ever works
+			const Bool tries = s_uaMyLastTry == 0 || now - s_uaMyLastTry >= UA_FOE_TRY_MS;
+			if (tries)
+				s_uaMyLastTry = now;
+			if (!tries || GameClientRandomValue(1, 100) > UA_FOE_CHANCE)
+			{
+				if (TheInGameUI)
+					TheInGameUI->message(UnicodeString(UA_T(L"\u041f\u0430\u0443\u0437\u0443 \u0442\u0440\u0438\u043c\u0430\u0454 %ls, \u0449\u0435 %d \u0441.", L"%ls holds the pause, for %d more s.")), s_uaPauser.str(), (Int)((UA_PAUSER_ONLY_MS - held + 999) / 1000));
+				return;
+			}
 		}
 		text = UA_PLAY_CMD;
 	}
 	else
 	{
-		// Peers can run at most run-ahead frames past this client, so this frame is still ahead of every one of them.
-		UnsignedInt frame = TheGameLogic->getFrame() + TheNetwork->getRunAhead() + UA_PAUSE_DELAY_FRAMES;
-		text.format(L"%ls%u", UA_PAUSE_CMD, frame);
+		const UnsignedInt now = uaNowMs();
+		const Bool isFree = s_uaWaitSince != 0 || UAReturn_isOpen();
+		if (!isFree)
+		{
+			const Bool spent = s_uaMyPauses >= UA_PAUSES_EACH;
+			if (spent || (s_uaMyLastPause != 0 && now - s_uaMyLastPause < UA_PAUSE_GAP_MS))
+			{
+				if (TheInGameUI && spent)
+					TheInGameUI->message(UnicodeString(UA_T(L"\u0423\u0441\u0456 %d \u043f\u0430\u0443\u0437\u0438 \u043d\u0430 \u0446\u0435\u0439 \u0431\u0456\u0439 \u0432\u0438\u043a\u043e\u0440\u0438\u0441\u0442\u0430\u043d\u043e.", L"All %d pauses of this battle are used.")), UA_PAUSES_EACH);
+				else if (TheInGameUI)
+					TheInGameUI->message(UnicodeString(UA_T(L"\u041d\u0430\u0441\u0442\u0443\u043f\u043d\u0430 \u043f\u0430\u0443\u0437\u0430 \u0447\u0435\u0440\u0435\u0437 %d \u0441.", L"Next pause in %d s.")), (Int)((UA_PAUSE_GAP_MS - (now - s_uaMyLastPause) + 999) / 1000));
+				return;
+			}
+			++s_uaMyPauses;
+			s_uaMyLastPause = now;
+		}
+		text = uaPauseLine(isFree);
 	}
 	s_uaSendingMine = TRUE;
-	TheNetwork->sendChat(text, 0xff);
+	UAReturn_sendLine(text, 0xff);
 	s_uaSendingMine = FALSE;
 }
 
@@ -1185,7 +1408,7 @@ Bool UAPause_handleChat(const UnicodeString &text, const UnicodeString &playerNa
 	const wchar_t *t = text.str();
 	if (t == nullptr || t[0] != L'\x7f')
 		return FALSE;
-	if (UADraw_handleChat(t, playerName))
+	if (UADraw_handleChat(t, playerName) || UATablet_chat(t, playerName))
 		return TRUE;
 	if (wcsncmp(t, UA_PAUSE_CMD, wcslen(UA_PAUSE_CMD)) == 0)
 	{
@@ -1196,10 +1419,22 @@ Bool UAPause_handleChat(const UnicodeString &text, const UnicodeString &playerNa
 			s_uaResumeAt = 0;
 			s_uaLastShownSecond = -1;
 			s_uaPausedAtMs = uaNowMs();
-			s_uaPausedByMe = s_uaSendingMine;
+			const Player *me = ThePlayerList ? ThePlayerList->getLocalPlayer() : nullptr;
+			s_uaPausedByMe = s_uaSendingMine || (UAReturn_live() && me && const_cast<Player *>(me)->getPlayerDisplayName() == playerName);
 			s_uaPauser = playerName;
+			if (!uaPauseIsFree(text))
+				for (UAPauser &p : s_uaPausers)
+					if (p.count == 0 || p.name == playerName)
+					{
+						p.name = playerName;
+						++p.count;
+						p.last = uaNowMs();
+						if (UASelfTest_on())
+							fprintf(stderr, "[SELFTEST] PAUSE number %d of %ls, frame %u\n", p.count, playerName.str(), frame);
+						break;
+					}
 			if (TheInGameUI)
-				TheInGameUI->message(UnicodeString(L"%ls \u0441\u0442\u0430\u0432\u0438\u0442\u044c \u0433\u0440\u0443 \u043d\u0430 \u043f\u0430\u0443\u0437\u0443 \u0447\u0435\u0440\u0435\u0437 3 \u0441\u0435\u043a\u0443\u043d\u0434\u0438."), playerName.str());
+				TheInGameUI->message(UnicodeString(UA_T(L"%ls \u0441\u0442\u0430\u0432\u0438\u0442\u044c \u0433\u0440\u0443 \u043d\u0430 \u043f\u0430\u0443\u0437\u0443 \u0447\u0435\u0440\u0435\u0437 3 \u0441\u0435\u043a\u0443\u043d\u0434\u0438.", L"%ls pauses the game in 3 seconds.")), playerName.str());
 		}
 		return TRUE;
 	}
@@ -1210,7 +1445,7 @@ Bool UAPause_handleChat(const UnicodeString &text, const UnicodeString &playerNa
 			s_uaResumeAt = uaNowMs() + UA_RESUME_DELAY_MS;
 			s_uaLastShownSecond = -1;
 			if (TheInGameUI)
-				TheInGameUI->message(UnicodeString(L"%ls \u043f\u0440\u043e\u0434\u043e\u0432\u0436\u0443\u0454 \u0433\u0440\u0443 \u0447\u0435\u0440\u0435\u0437 3 \u0441\u0435\u043a\u0443\u043d\u0434\u0438."), playerName.str());
+				TheInGameUI->message(UnicodeString(UA_T(L"%ls \u043f\u0440\u043e\u0434\u043e\u0432\u0436\u0443\u0454 \u0433\u0440\u0443 \u0447\u0435\u0440\u0435\u0437 3 \u0441\u0435\u043a\u0443\u043d\u0434\u0438.", L"%ls resumes the game in 3 seconds.")), playerName.str());
 		}
 		return TRUE;
 	}
@@ -1228,7 +1463,7 @@ Bool UAPause_blocksFrame(UnsignedInt frame)
 		if (left <= 3 && left != s_uaLastShownSecond && TheInGameUI)
 		{
 			s_uaLastShownSecond = left;
-			TheInGameUI->message(UnicodeString(L"\u041f\u0430\u0443\u0437\u0430 \u0447\u0435\u0440\u0435\u0437 %d..."), left);
+			TheInGameUI->message(UnicodeString(UA_T(L"\u041f\u0430\u0443\u0437\u0430 \u0447\u0435\u0440\u0435\u0437 %d...", L"Pause in %d...")), left);
 		}
 		return FALSE;
 	}
@@ -1244,14 +1479,14 @@ Bool UAPause_blocksFrame(UnsignedInt frame)
 				TheGameLogic->setGamePaused(FALSE);
 			s_uaPauseShown = FALSE;
 			if (TheInGameUI)
-				TheInGameUI->message(UnicodeString(L"\u0413\u0440\u0430 \u0442\u0440\u0438\u0432\u0430\u0454!"));
+				TheInGameUI->message(UnicodeString(UA_T(L"\u0413\u0440\u0430 \u0442\u0440\u0438\u0432\u0430\u0454!", L"The game goes on!")));
 			return FALSE;
 		}
 		Int left = (Int)((s_uaResumeAt - now + 999) / 1000);
 		if (left != s_uaLastShownSecond && TheInGameUI)
 		{
 			s_uaLastShownSecond = left;
-			TheInGameUI->message(UnicodeString(L"\u0413\u0440\u0430 \u043f\u0440\u043e\u0434\u043e\u0432\u0436\u0438\u0442\u044c\u0441\u044f \u0447\u0435\u0440\u0435\u0437 %d..."), left);
+			TheInGameUI->message(UnicodeString(UA_T(L"\u0413\u0440\u0430 \u043f\u0440\u043e\u0434\u043e\u0432\u0436\u0438\u0442\u044c\u0441\u044f \u0447\u0435\u0440\u0435\u0437 %d...", L"The game resumes in %d...")), left);
 		}
 		return TRUE;
 	}
@@ -1261,7 +1496,7 @@ Bool UAPause_blocksFrame(UnsignedInt frame)
 			TheGameLogic->setGamePaused(TRUE, FALSE, FALSE);
 		s_uaPauseShown = TRUE;
 		if (TheInGameUI)
-			TheInGameUI->message(UnicodeString(L"\u041f\u0410\u0423\u0417\u0410. F9 \u2014 \u043f\u0440\u043e\u0434\u043e\u0432\u0436\u0438\u0442\u0438 \u0433\u0440\u0443."));
+			TheInGameUI->message(UnicodeString(UA_T(L"\u041f\u0410\u0423\u0417\u0410. F9 \u2014 \u043f\u0440\u043e\u0434\u043e\u0432\u0436\u0438\u0442\u0438 \u0433\u0440\u0443.", L"PAUSE. F9 \u2014 resume the game.")));
 	}
 	return TRUE;
 }
@@ -1338,46 +1573,67 @@ Bool UAPause_banner(UnicodeString &title, UnicodeString &sub)
 		if (left < 1) left = 1;
 		if (s_uaLocalState == UA_LOCAL_TO_PAUSE)
 		{
-			title.format(L"\u041f\u0410\u0423\u0417\u0410 \u0427\u0415\u0420\u0415\u0417 %d", left);
-			sub = UnicodeString(L"F9 \u2014 \u0441\u043a\u0430\u0441\u0443\u0432\u0430\u0442\u0438");
+			title.format(UA_T(L"\u041f\u0410\u0423\u0417\u0410 \u0427\u0415\u0420\u0415\u0417 %d", L"PAUSE IN %d"), left);
+			sub = UnicodeString(UA_T(L"F9 \u2014 \u0441\u043a\u0430\u0441\u0443\u0432\u0430\u0442\u0438", L"F9 \u2014 cancel"));
 		}
 		else if (s_uaLocalState == UA_LOCAL_PAUSED)
 		{
-			title = UnicodeString(L"\u041f\u0410\u0423\u0417\u0410");
-			sub = UnicodeString(L"F9 \u2014 \u043f\u0440\u043e\u0434\u043e\u0432\u0436\u0438\u0442\u0438 \u0433\u0440\u0443");
+			title = UnicodeString(UA_T(L"\u041f\u0410\u0423\u0417\u0410", L"PAUSE"));
+			sub = UnicodeString(UA_T(L"F9 \u2014 \u043f\u0440\u043e\u0434\u043e\u0432\u0436\u0438\u0442\u0438 \u0433\u0440\u0443", L"F9 \u2014 resume the game"));
 		}
 		else
 		{
-			title.format(L"\u0413\u0420\u0410 \u0422\u0420\u0418\u0412\u0410\u0404 \u0427\u0415\u0420\u0415\u0417 %d", left);
+			title.format(UA_T(L"\u0413\u0420\u0410 \u0422\u0420\u0418\u0412\u0410\u0404 \u0427\u0415\u0420\u0415\u0417 %d", L"GAME RESUMES IN %d"), left);
 		}
 		return TRUE;
 	}
-	// network games
+	if (s_uaPauseFrame == 0 && UAReturn_stands())
+	{
+		title = UnicodeString(UA_T(L"\u041f\u0410\u0423\u0417\u0410", L"PAUSE"));
+		return TRUE;
+	}
+	// network games: somebody is gone
+	if (s_uaWaitSince != 0 && !s_uaPauseShown && s_uaResumeAt == 0 && (s_uaOwnLine || s_uaPauseFrame != 0))
+	{
+		const Int left = max(0, (Int)(UAWAIT_MOST_MS - (now - s_uaWaitSince)) + 999) / 1000;
+		if (s_uaOwnLine)
+			title = UnicodeString(UA_T(L"\u041d\u0415\u041c\u0410\u0404 \u0417\u0412\u02bc\u042f\u0417\u041a\u0423", L"NO CONNECTION"));
+		else
+			title = UnicodeString(UA_T(L"\u0427\u0415\u041a\u0410\u0404\u041c\u041e \u041d\u0410 \u0413\u0420\u0410\u0412\u0426\u042f", L"WAITING FOR A PLAYER"));
+		if (s_uaOwnLine)
+			sub.format(UA_T(L"\u041f\u0456\u0434\u043a\u043b\u044e\u0447\u0430\u0454\u043c\u043e\u0441\u044f \u0437\u043d\u043e\u0432\u0443 \u00b7 \u043b\u0438\u0448\u0438\u043b\u043e\u0441\u044f %d:%02d", L"Connecting again \u00b7 %d:%02d left"), left / 60, left % 60);
+		else
+			sub.format(UA_T(L"\u041b\u0438\u0448\u0438\u043b\u043e\u0441\u044f %d:%02d \u00b7 F9 \u2014 \u043d\u0435 \u0447\u0435\u043a\u0430\u0442\u0438", L"%d:%02d left \u00b7 F9 \u2014 do not wait"), left / 60, left % 60);
+		return TRUE;
+	}
 	if (s_uaPauseFrame == 0 || TheGameLogic == nullptr)
 		return FALSE;
 	const UnsignedInt frame = TheGameLogic->getFrame();
 	if (frame < s_uaPauseFrame)
 	{
 		Int left = (Int)((s_uaPauseFrame - frame + LOGICFRAMES_PER_SECOND - 1) / LOGICFRAMES_PER_SECOND);
-		title.format(L"\u041f\u0410\u0423\u0417\u0410 \u0427\u0415\u0420\u0415\u0417 %d", left);
+		title.format(UA_T(L"\u041f\u0410\u0423\u0417\u0410 \u0427\u0415\u0420\u0415\u0417 %d", L"PAUSE IN %d"), left);
 	}
 	else if (s_uaResumeAt != 0)
 	{
 		Int left = (Int)(((Int)(s_uaResumeAt - now) + 999) / 1000);
 		if (left < 1) left = 1;
-		title.format(L"\u0413\u0420\u0410 \u0422\u0420\u0418\u0412\u0410\u0404 \u0427\u0415\u0420\u0415\u0417 %d", left);
+		title.format(UA_T(L"\u0413\u0420\u0410 \u0422\u0420\u0418\u0412\u0410\u0404 \u0427\u0415\u0420\u0415\u0417 %d", L"GAME RESUMES IN %d"), left);
 	}
 	else
 	{
-		title = UnicodeString(L"\u041f\u0410\u0423\u0417\u0410");
+		title = UnicodeString(UA_T(L"\u041f\u0410\u0423\u0417\u0410", L"PAUSE"));
 		UnsignedInt held = now - s_uaPausedAtMs;
-		if (!s_uaPausedByMe && held < UA_PAUSER_ONLY_MS)
-			sub.format(L"\u041f\u043e\u0441\u0442\u0430\u0432\u0438\u0432 %ls \u00b7 \u0437\u043d\u044f\u0442\u0438 \u043c\u043e\u0436\u0435 \u0442\u0456\u043b\u044c\u043a\u0438 \u0432\u0456\u043d, \u0449\u0435 %d \u0441.", s_uaPauser.str(), (Int)((UA_PAUSER_ONLY_MS - held + 999) / 1000));
+		if (!s_uaPausedByMe && held < UA_PAUSER_ONLY_MS && !uaPauserIsOurs())
+			sub.format(UA_T(L"\u041f\u0430\u0443\u0437\u0443 \u0442\u0440\u0438\u043c\u0430\u0454 %ls, \u0449\u0435 %d \u0441.", L"%ls holds the pause, for %d more s."), s_uaPauser.str(), (Int)((UA_PAUSER_ONLY_MS - held + 999) / 1000));
 		else
-			sub = UnicodeString(L"F9 \u2014 \u043f\u0440\u043e\u0434\u043e\u0432\u0436\u0438\u0442\u0438 \u0433\u0440\u0443");
+			sub = UnicodeString(UA_T(L"F9 \u2014 \u043f\u0440\u043e\u0434\u043e\u0432\u0436\u0438\u0442\u0438 \u0433\u0440\u0443", L"F9 \u2014 resume the game"));
+		const UnicodeString comes = UAReturn_whoComes();
+		if (!comes.isEmpty())
+			sub = comes;
 	}
 	if (!s_uaPauser.isEmpty() && sub.isEmpty())
-		sub.format(L"\u041f\u043e\u0441\u0442\u0430\u0432\u0438\u0432 %ls", s_uaPauser.str());
+		sub.format(UA_T(L"\u041f\u043e\u0441\u0442\u0430\u0432\u0438\u0432 %ls", L"Paused by %ls"), s_uaPauser.str());
 	return TRUE;
 }
 
@@ -1497,9 +1753,7 @@ void UADraw_end()
 		pt.format(L"%d,%d;", (Int)(s_uaLocal.x[k] / 10.0f), (Int)(s_uaLocal.y[k] / 10.0f));
 		text.concat(pt);
 	}
-	if (TheNetwork)
-		TheNetwork->sendChat(text, 0xff);     // processed locally too: the sender sees the stroke like everyone else
-	else
+	if (!UAReturn_sendLine(text, 0xff))     // processed locally too: the sender sees the stroke like everyone else
 	{
 		UADrawStroke st = s_uaLocal;
 		st.startMs = uaNowMs();
@@ -1518,13 +1772,10 @@ void UAPing_place(const Coord3D &world)
 	if (now - s_last < UA_PING_MIN_GAP_MS)
 		return;
 	s_last = now;
-	if (TheNetwork)
-	{
-		UnicodeString text;
-		text.format(L"%ls%d,%d;", UA_DRAW_CMD, (Int)(world.x / 10.0f), (Int)(world.y / 10.0f));
-		TheNetwork->sendChat(text, 0xff);   // processed locally too
+	UnicodeString text;
+	text.format(L"%ls%d,%d;", UA_DRAW_CMD, (Int)(world.x / 10.0f), (Int)(world.y / 10.0f));
+	if (UAReturn_sendLine(text, 0xff))   // processed locally too
 		return;
-	}
 	UADrawStroke st;
 	st.n = 1;
 	st.x[0] = world.x; st.y[0] = world.y;

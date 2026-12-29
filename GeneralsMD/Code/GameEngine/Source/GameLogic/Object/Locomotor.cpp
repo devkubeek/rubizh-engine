@@ -38,9 +38,11 @@
 
 #include "Common/INI.h"
 #include "GameClient/UAWeather.h"
+#include "GameLogic/UAJump.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/Locomotor.h"
+#include "GameLogic/UARide.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/AI.h"
 #include "GameLogic/AIPathfind.h"
@@ -861,6 +863,12 @@ void Locomotor::startMove()
 //-------------------------------------------------------------------------------------------------
 Real Locomotor::getMaxSpeedForCondition(BodyDamageType condition) const
 {
+	return uaMaxSpeed(condition, m_uaGrip);
+}
+
+//-------------------------------------------------------------------------------------------------
+Real Locomotor::uaMaxSpeed(BodyDamageType condition, Real grip) const
+{
 	Real speed;
 
 	if( IS_CONDITION_BETTER( condition, TheGlobalData->m_movementPenaltyDamageState ) )
@@ -872,7 +880,7 @@ Real Locomotor::getMaxSpeedForCondition(BodyDamageType condition) const
 	if (speed > maxSpeed)
 		speed = maxSpeed;
 
-	return speed * UAWeather_speed(m_template->m_appearance) * m_uaLoad;
+	return speed * UAWeather_speed(m_template->m_appearance) * m_uaLoad * grip;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -894,6 +902,10 @@ Real Locomotor::getMinTurnSpeed() const
 }
 
 //-------------------------------------------------------------------------------------------------
+// UA build: infantry answers an order at once. Turning round took 11 frames of the game and reaching full speed 6 more; now 5 and 2. The top speed is as before.
+static const Bool UABRISK_ON = TRUE;
+static const Real UABRISK_TURN = 2.4f, UABRISK_PULL = 3.0f;
+
 Real Locomotor::getMaxTurnRate(BodyDamageType condition) const
 {
 	Real turn;
@@ -905,6 +917,11 @@ Real Locomotor::getMaxTurnRate(BodyDamageType condition) const
 
 	if (turn > m_maxTurnRate)
 		turn = m_maxTurnRate;
+
+	if (m_uaRide && m_template->m_appearance == LOCO_TREADS)
+		turn = UARide_turnRate(turn, uaTopSpeed());
+	if (UABRISK_ON && m_template->m_appearance == LOCO_LEGS_TWO)
+		turn *= UABRISK_TURN;
 
 	const Real TURN_FACTOR = 2;
 	if (getFlag(ULTRA_ACCURATE))
@@ -926,7 +943,9 @@ Real Locomotor::getMaxAcceleration(BodyDamageType condition) const
 	if (accel > m_maxAccel)
 		accel = m_maxAccel;
 
-	return accel;
+	if (UABRISK_ON && m_template->m_appearance == LOCO_LEGS_TWO)
+		return accel * UABRISK_PULL;
+	return m_uaRide ? UARide_pull(accel, uaTopSpeed()) : accel;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -937,7 +956,9 @@ Real Locomotor::getBraking() const
 	if (braking > m_maxBraking)
 		braking = m_maxBraking;
 
-	return braking;
+	if (UABRISK_ON && m_template->m_appearance == LOCO_LEGS_TWO)
+		return braking * UABRISK_PULL;
+	return m_uaRide ? UARide_brakes(braking, uaTopSpeed()) : braking;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1040,6 +1061,27 @@ void Locomotor::setPhysicsOptions(Object* obj)
 }
 
 //-------------------------------------------------------------------------------------------------
+/// UA build: the same place on the other side of the machine. Who turns to it has his back to the goal
+static Coord3D uaBehind( const Object *obj, const Coord3D& goal )
+{
+	Coord3D p = goal;
+	p.x = 2.0f * obj->getPosition()->x - goal.x;
+	p.y = 2.0f * obj->getPosition()->y - goal.y;
+	return p;
+}
+
+//-------------------------------------------------------------------------------------------------
+/// UA build: it was thrown into the air (UAJump.h) and only falls
+static void uaInTheAir( Object *obj, PhysicsBehavior *physics )
+{
+	Coord3D none;
+	none.zero();
+	physics->setTurning(TURN_NONE);
+	physics->applyMotiveForce(&none);
+	obj->clearStatus( MAKE_OBJECT_STATUS_MASK( OBJECT_STATUS_BRAKING ) );
+}
+
+//-------------------------------------------------------------------------------------------------
 void Locomotor::locoUpdate_moveTowardsPosition(Object* obj, const Coord3D& goalPos,
 																							 Real onPathDistToGoal, Real desiredSpeed, Bool *blocked)
 {
@@ -1068,6 +1110,16 @@ void Locomotor::locoUpdate_moveTowardsPosition(Object* obj, const Coord3D& goalP
 	// Skip moveTowardsPosition if physics say you're stunned
 	if(physics->getIsStunned())
 	{
+		return;
+	}
+
+	// UA build: in the air nobody steers or brakes
+	if (physics->uaFlies() || (UAJump_drives(m_template->m_appearance) && !getFlag(UA_BACKS_OFF) && !getFlag(IS_BRAKING) && !*blocked
+		&& UAJump_leaps(obj, physics, goalPos, onPathDistToGoal)))
+	{
+		uaInTheAir(obj, physics);
+		setFlag(IS_BRAKING, false);
+		*blocked = false;
 		return;
 	}
 
@@ -1147,7 +1199,7 @@ void Locomotor::locoUpdate_moveTowardsPosition(Object* obj, const Coord3D& goalP
 		Real turnRate = getMaxTurnRate(obj->getBodyModule()->getDamageState());
 		if (m_template->m_wanderWidthFactor == 0.0f)
 		{
-			*blocked = (TURN_NONE != rotateObjAroundLocoPivot(obj, goalPos, turnRate));
+			*blocked = (TURN_NONE != rotateObjAroundLocoPivot(obj, getFlag(UA_BACKS_OFF) ? uaBehind(obj, goalPos) : goalPos, turnRate));
 		}
 
 		// it is very important to be sure to call this in all situations, even if not moving in 2d space.
@@ -1276,7 +1328,10 @@ void Locomotor::moveTowardsPositionTreads(Object* obj, PhysicsBehavior *physics,
 //	Real relAngle = ThePartitionManager->getRelativeAngle2D( obj, &goalPos );
 //	Real desiredAngle = angle + relAngle;
 	Real relAngle ;
-	PhysicsTurningType rotating = rotateTowardsPosition(obj, goalPos, &relAngle);
+	// UA build: backing off is the same drive with the back in front
+	const Bool backwards = getFlag(UA_BACKS_OFF);
+	setFlag(MOVING_BACKWARDS, backwards);
+	PhysicsTurningType rotating = rotateTowardsPosition(obj, backwards ? uaBehind(obj, goalPos) : goalPos, &relAngle);
 	physics->setTurning(rotating);
 
 	//
@@ -1299,6 +1354,8 @@ void Locomotor::moveTowardsPositionTreads(Object* obj, PhysicsBehavior *physics,
 //		speed = m_minTurnSpeed;
 
 	Real actualSpeed = physics->getForwardSpeed2D();
+	if (backwards)
+		actualSpeed = -actualSpeed;
 	Real slowDownTime = actualSpeed / getBraking();
 	Real slowDownDist = (actualSpeed/1.50f) * slowDownTime;
 
@@ -1356,6 +1413,9 @@ void Locomotor::moveTowardsPositionTreads(Object* obj, PhysicsBehavior *physics,
 		Real maxForceNeeded = mass * speedDelta;
 		if (WWMath::Fabs(accelForce) > WWMath::Fabs(maxForceNeeded))
 			accelForce = maxForceNeeded;
+
+		if (backwards)
+			accelForce = -accelForce;
 
 		const Coord3D *dir = obj->getUnitDirectionVector2D();
 
@@ -2293,7 +2353,18 @@ PhysicsTurningType Locomotor::rotateObjAroundLocoPivot(Object* obj, const Coord3
 		Real desiredAngle = WWMath::Atan2(goalPos.y - obj->getPosition()->y, goalPos.x - obj->getPosition()->x);
 		Real amount = stdAngleDiff(desiredAngle, angle);
 		if (relAngle) *relAngle = amount;
-		if (amount>maxTurnRate) {
+		if (m_uaRide && m_template->m_appearance == LOCO_TREADS)
+		{
+			// UA build: the hull begins and ends its turn softly
+			const UnsignedInt now = TheGameLogic->getFrame();
+			if (m_uaTurnFrame + 1 < now)
+				m_uaTurn = 0.0f;
+			m_uaTurnFrame = now;
+			const Real wanted = amount;
+			amount = UARide_turn(wanted, maxTurnRate, uaTopSpeed(), m_uaTurn);
+			turn = amount == wanted ? TURN_NONE : wanted > 0.0f ? TURN_POSITIVE : TURN_NEGATIVE;
+		}
+		else if (amount>maxTurnRate) {
 			amount = maxTurnRate;
 			turn = TURN_POSITIVE;
 		} else if (amount < -maxTurnRate) {
@@ -2548,6 +2619,13 @@ Bool Locomotor::locoUpdate_maintainCurrentPosition(Object* obj)
 #ifdef DEBUG_OBJECT_ID_EXISTS
 //	DEBUG_ASSERTLOG(obj->getID() != TheObjectIDToDebug, ("locoUpdate_maintainCurrentPosition %f %f %f, speed %f (%f)",m_maintainPos.x,m_maintainPos.y,m_maintainPos.z,physics->getSpeed(),physics->getForwardSpeed2D()));
 #endif
+
+	if (physics->uaFlies())	// UA build
+	{
+		uaInTheAir(obj, physics);
+		m_maintainPos = *obj->getPosition();
+		return TRUE;
+	}
 
 	Bool requiresConstantCalling = TRUE;	// assume the worst.
 	switch (m_template->m_appearance)

@@ -32,6 +32,7 @@
 
 #include "Common/SimulationValue.h"
 
+#include "GameClient/UAShots.h"
 #include "GameClient/FXList.h"
 
 #include "Common/DrawModule.h"
@@ -150,6 +151,66 @@ static Real calcDist(const Coord3D& src, const Coord3D& dst)
 }
 
 //-------------------------------------------------------------------------------------------------
+UAShots g_uaShots = { nullptr, nullptr, nullptr };
+static const FXList *s_uaPlaying = nullptr;
+struct UAPlaying
+{
+	const FXList *before;
+	const Bool beforeBurnt, beforeBall;
+	const Coord3D beforeAt;
+	static Bool s_burnt, s_ball;		// has it burnt the ground, and is there a ball of fire
+	static Coord3D s_at;
+	UAPlaying( const FXList *now ) : before(s_uaPlaying), beforeBurnt(s_burnt), beforeBall(s_ball), beforeAt(s_at) { s_uaPlaying = now; s_burnt = s_ball = FALSE; }
+	~UAPlaying()
+	{
+		if (s_ball && !s_burnt && g_uaShots.blast)
+			g_uaShots.blast(&s_at);
+		s_uaPlaying = before;
+		s_burnt = beforeBurnt;
+		s_ball = beforeBall;
+		s_at = beforeAt;
+	}
+	static void particles( const char *name, const Coord3D &at )
+	{
+		if (!s_ball && !UAFXWeapon::s_leaves && (strstr(name, "Explosion") || strstr(name, "Detonat")) && !strstr(name, "Smoke") && !strstr(name, "enz") && !strstr(name, "Debris")
+			&& !strstr(name, "Shockwave") && !strstr(name, "Nuke") && !strstr(name, "Neutron") && !strstr(name, "Toxin") && !strstr(name, "EMP") && !strstr(name, "Snow"))
+		{
+			s_ball = TRUE;
+			s_at = at;
+		}
+	}
+};
+Bool UAPlaying::s_burnt = FALSE, UAPlaying::s_ball = FALSE, UAFXWeapon::s_leaves = FALSE;
+Coord3D UAPlaying::s_at = { 0.0f, 0.0f, 0.0f };
+Real UAFXWeapon::s_radius = 0.0f, UAFXWeapon::s_damage = 0.0f;
+static struct { Coord3D at; Real radius, damage; UnsignedInt frame; } s_uaWent[32];
+static UnsignedInt s_uaNext = 0;
+UAFXWeapon::UAFXWeapon( Real radius, Real damage, const Coord3D *at )
+{
+	s_radius = radius;
+	s_damage = damage;
+	s_leaves = at == nullptr;
+	if (at && radius > 0.0f && damage > 0.0f)
+		s_uaWent[s_uaNext++ % ARRAY_SIZE(s_uaWent)] = { *at, radius, damage, TheGameLogic->getFrame() };
+}
+Bool UAFXWeapon::find( const Coord3D &at, Real *radius, Real *damage )
+{
+	const UnsignedInt now = TheGameLogic->getFrame();
+	Real nearest = 40.0f * 40.0f;
+	for (const auto &w : s_uaWent)
+	{
+		const Real d = sqr(w.at.x - at.x) + sqr(w.at.y - at.y);
+		if (w.radius <= 0.0f || now < w.frame || now - w.frame > LOGICFRAMES_PER_SECOND / 2 || d >= nearest)
+			continue;
+		nearest = d;
+		*radius = w.radius;
+		*damage = w.damage;
+	}
+	return nearest < 40.0f * 40.0f;
+}
+UAFXWeapon::~UAFXWeapon() { s_radius = s_damage = 0.0f; s_leaves = FALSE; }
+const char *UAFXList_playing() { return s_uaPlaying && TheFXListStore ? TheFXListStore->uaNameOf(s_uaPlaying) : ""; }
+
 class TracerFXNugget : public FXNugget
 {
 	MEMORY_POOL_GLUE_WITH_USERLOOKUP_CREATE(TracerFXNugget, "TracerFXNugget")
@@ -169,7 +230,11 @@ public:
 
 	virtual void doFXPos(const Coord3D *primary, const Matrix3D* primaryMtx, const Real primarySpeed, const Coord3D *secondary, const Real /*overrideRadius*/ ) const override
 	{
-		if (m_probability <= GameClientRandomValueReal(0, 1))
+		const Bool shown = m_probability > GameClientRandomValueReal(0, 1);
+		// UA build: every bullet hits something, also one that is not seen on its way
+		if (primary && secondary && g_uaShots.bullet && g_uaShots.bullet(primary, secondary, m_color, shown))
+			return;
+		if (!shown)
 			return;
 
 		if (primary && secondary)
@@ -464,6 +529,7 @@ public:
 			{
 				scorch = GameClientRandomValue( SCORCH_1, SCORCH_4 );
 			}
+			UAPlaying::s_burnt = TRUE;
 			TheGameClient->addScorch(primary, m_radius, (Scorches)scorch);
 		}
 		else
@@ -538,6 +604,13 @@ public:
 		if (primary)
 		{
 			reallyDoFX(primary, primaryMtx, nullptr, overrideRadius);
+			if (g_uaShots.gun && primaryMtx && m_orientToObject && strstr(m_name.str(), "MuzzleFlashSmoke"))
+			{
+				const Vector3 x = primaryMtx->Get_X_Vector();
+				Coord3D along;
+				along.set(x.X, x.Y, x.Z);
+				g_uaShots.gun(primary, &along);
+			}
 		}
 		else
 		{
@@ -618,6 +691,8 @@ protected:
 				ParticleSystem *sys = TheParticleSystemManager->createParticleSystem(tmp);
 				if (sys)
 				{
+					if (i == 0 && !m_attachToObject)
+						UAPlaying::particles(m_name.str(), *primary);
 					Coord3D newPos;
 					Real radius = m_radius.getValue();
 					Real angle = GameClientRandomValueReal( 0.0f, 2.0f * PI );
@@ -812,14 +887,18 @@ void FXList::clear()
 	m_nuggets.clear();
 }
 
+// UA build: the headquarters that falls at the end is seen by everybody, whatever the fog of war covers
+Bool FXList::s_uaSeen = FALSE;
+
 //-------------------------------------------------------------------------------------------------
 void FXList::doFXPos(const Coord3D *primary, const Matrix3D* primaryMtx, const Real primarySpeed, const Coord3D *secondary, const Real overrideRadius ) const
 {
 	const Int playerIndex = rts::getObservedOrLocalPlayer()->getPlayerIndex();
 
-	if (ThePartitionManager->getShroudStatusForPlayer(playerIndex, primary) != CELLSHROUD_CLEAR)
+	if (!s_uaSeen && ThePartitionManager->getShroudStatusForPlayer(playerIndex, primary) != CELLSHROUD_CLEAR)
 		return;
 
+	const UAPlaying playing(this);
 	for (FXNuggetList::const_iterator it = m_nuggets.begin(); it != m_nuggets.end(); ++it)
 	{
 		(*it)->doFXPos(primary, primaryMtx, primarySpeed, secondary, overrideRadius);
@@ -834,6 +913,7 @@ void FXList::doFXObj(const Object* primary, const Object* secondary) const
 	if (primary && primary->getShroudedStatus(playerIndex) > OBJECTSHROUD_PARTIAL_CLEAR)
 		return;	//the primary object is fogged or shrouded so don't bother with the effect.
 
+	const UAPlaying playing(this);
 	for (FXNuggetList::const_iterator it = m_nuggets.begin(); it != m_nuggets.end(); ++it)
 	{
 
@@ -871,6 +951,15 @@ const FXList *FXListStore::findFXList(const char* name) const
 		return &(*it).second;
 	}
 	return nullptr;
+}
+
+//-------------------------------------------------------------------------------------------------
+const char *FXListStore::uaNameOf( const FXList *list ) const
+{
+	for (FXListMap::const_iterator it = m_fxmap.begin(); it != m_fxmap.end(); ++it)
+		if (&it->second == list)
+			return TheNameKeyGenerator->keyToName(it->first).str();
+	return "";
 }
 
 //-------------------------------------------------------------------------------------------------

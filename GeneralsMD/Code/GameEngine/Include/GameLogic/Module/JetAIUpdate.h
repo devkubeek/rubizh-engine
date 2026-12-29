@@ -121,6 +121,7 @@ public:
 	const Coord3D& friend_getLandingPosForHelipadStuff() const { return m_landingPosForHelipadStuff; }
 	void friend_enableAfterburners(Bool v);
 	void friend_setAllowAirLoco(Bool a);
+	Bool uaIsParkedAt(const Object* obj) const { return isParkedAt(obj); }		///< UA build: for the refit on the airfield
 	Bool friend_isTakeoffOrLandingInProgress() const
 	{
 		return (getFlag(TAKEOFF_IN_PROGRESS) || getFlag(LANDING_IN_PROGRESS));

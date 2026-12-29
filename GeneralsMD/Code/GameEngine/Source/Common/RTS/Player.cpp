@@ -44,6 +44,7 @@
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#include "Common/UASpike.h"
 #define DEFINE_SCIENCE_AVAILABILITY_NAMES
 
 #include "Common/ActionManager.h"
@@ -97,6 +98,8 @@
 #include "GameLogic/Module/SupplyTruckAIUpdate.h"
 #include "GameLogic/Module/BattlePlanUpdate.h"
 #include "GameLogic/Module/ProductionUpdate.h"
+#include "GameLogic/UALevels.h"
+#include "GameClient/UAStrikes.h"
 #include "GameLogic/VictoryConditions.h"
 
 #include "GameNetwork/GameInfo.h"
@@ -669,7 +672,10 @@ void Player::addToPriorityBuildList(AsciiString templateName, Coord3D *pos, Real
 void Player::update()
 {
 	if (m_ai)
+	{
+		UASpike spike("ai: a bot thinks", 3.0);
 		m_ai->update();
+	}
 
 	// Allow the teams this player owns to update themselves.
 	for( PlayerTeamList::iterator it = m_playerTeamPrototypes.begin(); it != m_playerTeamPrototypes.end(); ++it )
@@ -1227,6 +1233,7 @@ struct PlayerObjectFindInfo
 	Player* player;
 	Object* obj;
 	SpecialPowerType spType;
+	const SpecialPowerTemplate *exact = nullptr;	///< UA build: this very power, not another one of the same type
 	const ThingTemplate *thing;
 	UnsignedInt lowestReadyFrame;
 	UnsignedInt highestPercentage;
@@ -1249,6 +1256,16 @@ static void doFindCommandCenter(Object* obj, void* userData)
 	{
 		info->obj = obj;
 	}
+}
+
+//-------------------------------------------------------------------------------------------------
+// UA build: the module that answers the search, by the very power if one is given, else by its type
+//-------------------------------------------------------------------------------------------------
+static SpecialPowerModuleInterface *shortcutModuleOf( Object *obj, const PlayerObjectFindInfo *info )
+{
+	if( info->exact )
+		return obj->getSpecialPowerModule( info->exact );
+	return obj->hasSpecialPower( info->spType ) ? obj->findSpecialPowerModuleInterface( info->spType ) : nullptr;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1280,9 +1297,8 @@ static void doFindSpecialPowerSourceObject( Object *obj, void *userData )
 				return;
 			}
 		}
-		else if( obj->hasSpecialPower( info->spType ) )
+		else if( SpecialPowerModuleInterface *spmInterface = shortcutModuleOf( obj, info ) )
 		{
-			SpecialPowerModuleInterface *spmInterface = obj->findSpecialPowerModuleInterface( info->spType );
 			if( spmInterface && !spmInterface->isScriptOnly() )
 			{
 				UnsignedInt readyFrame = spmInterface->getReadyFrame();
@@ -1330,9 +1346,8 @@ static void doCountSpecialPowersReady( Object *obj, void *userData )
 			!obj->testStatus( OBJECT_STATUS_SOLD ) &&
 			!obj->isEffectivelyDead() )
 	{
-		if( obj->hasSpecialPower( info->spType ) )
+		if( SpecialPowerModuleInterface *spmInterface = shortcutModuleOf( obj, info ) )
 		{
-			SpecialPowerModuleInterface *spmInterface = obj->findSpecialPowerModuleInterface( info->spType );
 			if( spmInterface && !spmInterface->isScriptOnly() )
 			{
 
@@ -1468,12 +1483,13 @@ Object* Player::findNaturalCommandCenter()
 }
 
 //-------------------------------------------------------------------------------------------------
-Object* Player::findMostReadyShortcutSpecialPowerOfType( SpecialPowerType spType )
+Object* Player::findMostReadyShortcutSpecialPowerOfType( SpecialPowerType spType, const SpecialPowerTemplate *exact )
 {
 	PlayerObjectFindInfo info;
 	info.player = this;
 	info.obj = nullptr;
 	info.spType = spType;
+	info.exact = exact;
 	info.lowestReadyFrame = 0xffffffff;
 	iterateObjects( doFindSpecialPowerSourceObject, &info );
 	return info.obj;
@@ -1531,10 +1547,11 @@ Bool Player::hasAnyShortcutSpecialPower()
 }
 
 //-------------------------------------------------------------------------------------------------
-Int Player::countReadyShortcutSpecialPowersOfType( SpecialPowerType spType )
+Int Player::countReadyShortcutSpecialPowersOfType( SpecialPowerType spType, const SpecialPowerTemplate *exact )
 {
 	PlayerObjectFindInfo info;
 	info.spType = spType;
+	info.exact = exact;
 	info.numReady = 0;
 	iterateObjects( doCountSpecialPowersReady, &info );
 	return info.numReady;
@@ -1662,6 +1679,22 @@ void Player::onStructureCreated( Object *builder, Object *structure )
 }
 
 //-------------------------------------------------------------------------------------------------
+/// UA build: small orders (tow a trophy, balloons, drone wall, glide bombs) borrow the type of a superweapon and sit in
+/// the headquarters and airfields that every match begins with. Only a power with a public countdown is a superweapon.
+//-------------------------------------------------------------------------------------------------
+static Bool isSuperweapon( const Object *structure, SpecialPowerType type )
+{
+	for (BehaviorModule **m = structure->getBehaviorModules(); *m; ++m)
+	{
+		SpecialPowerModuleInterface *sp = (*m)->getSpecialPower();
+		const SpecialPowerTemplate *power = sp ? sp->getSpecialPowerTemplate() : nullptr;
+		if (power && power->getSpecialPowerType() == type && power->hasPublicTimer())
+			return TRUE;
+	}
+	return FALSE;
+}
+
+//-------------------------------------------------------------------------------------------------
 /// a structure that was under construction has become completed
 //-------------------------------------------------------------------------------------------------
 void Player::onStructureConstructionComplete( Object *builder, Object *structure, Bool isRebuild )
@@ -1694,9 +1727,9 @@ void Player::onStructureConstructionComplete( Object *builder, Object *structure
 	// This object may require us to play some EVA sounds.
 	Player *localPlayer = ThePlayerList->getLocalPlayer();
 
-	if( structure->hasSpecialPower( SPECIAL_PARTICLE_UPLINK_CANNON ) ||
-			structure->hasSpecialPower( SUPW_SPECIAL_PARTICLE_UPLINK_CANNON ) ||
-			structure->hasSpecialPower( LAZR_SPECIAL_PARTICLE_UPLINK_CANNON ) )
+	if( isSuperweapon( structure, SPECIAL_PARTICLE_UPLINK_CANNON ) ||
+			isSuperweapon( structure, SUPW_SPECIAL_PARTICLE_UPLINK_CANNON ) ||
+			isSuperweapon( structure, LAZR_SPECIAL_PARTICLE_UPLINK_CANNON ) )
   {
     if ( localPlayer == structure->getControllingPlayer() )
     {
@@ -1713,9 +1746,9 @@ void Player::onStructureConstructionComplete( Object *builder, Object *structure
     }
   }
 
-	if( structure->hasSpecialPower( SPECIAL_NEUTRON_MISSILE ) ||
-			structure->hasSpecialPower( NUKE_SPECIAL_NEUTRON_MISSILE ) ||
-			structure->hasSpecialPower( SUPW_SPECIAL_NEUTRON_MISSILE ) )
+	if( isSuperweapon( structure, SPECIAL_NEUTRON_MISSILE ) ||
+			isSuperweapon( structure, NUKE_SPECIAL_NEUTRON_MISSILE ) ||
+			isSuperweapon( structure, SUPW_SPECIAL_NEUTRON_MISSILE ) )
   {
     if ( localPlayer == structure->getControllingPlayer() )
     {
@@ -1732,7 +1765,7 @@ void Player::onStructureConstructionComplete( Object *builder, Object *structure
     }
   }
 
-	if (structure->hasSpecialPower(SPECIAL_SCUD_STORM))
+	if (isSuperweapon( structure, SPECIAL_SCUD_STORM ))
   {
     if ( localPlayer == structure->getControllingPlayer() )
     {
@@ -1748,6 +1781,10 @@ void Player::onStructureConstructionComplete( Object *builder, Object *structure
       TheEva->setShouldPlay(EVA_SuperweaponDetected_Enemy_ScudStorm);
     }
   }
+
+	// UA build: our own words for our own weapons, the announcer keeps quiet on our map (UAStrikes_ownWords)
+	if (structure->isKindOf( KINDOF_FS_SUPERWEAPON ))
+		UAStrikes_built( structure );
 }
 
 //=============================================================================
@@ -2540,7 +2577,7 @@ Bool Player::addSkillPoints(Int delta)
 		return false;
 
 	Int levelCap = min( TheGameLogic->getRankLevelLimit(), TheRankInfoStore->getRankLevelCount() );
-	Int pointCap = TheRankInfoStore->getRankInfo(levelCap)->m_skillPointsNeeded; // Cap at lowest point of cap level, not highest.
+	Int pointCap = UALevels_needs(levelCap, TheRankInfoStore->getRankInfo(levelCap)->m_skillPointsNeeded); // Cap at lowest point of cap level, not highest.
 
 	Bool levelGained = FALSE;
 	m_skillPoints = min( pointCap, (m_skillPoints + delta) );
@@ -2706,7 +2743,7 @@ Bool Player::isCapableOfPurchasingScience(ScienceType science) const
 		return false;
 	}
 
-	if (hasScience(science))
+	if (hasScience(science) || UALevels_on())		// UA build: with levels the star sells nothing
 	{
 		return false;
 	}
@@ -2748,6 +2785,15 @@ void Player::resetRank()
 }
 
 //=============================================================================
+/// UA build: the levels of the armies have bounds of their own, known only once the match runs
+void Player::uaLevelBounds()
+{
+	const RankInfo* nextRank = TheRankInfoStore->getRankInfo(m_rankLevel + 1);
+	m_levelUp = nextRank ? UALevels_needs(m_rankLevel + 1, nextRank->m_skillPointsNeeded) : INT_MAX;
+	m_levelDown = m_rankLevel > 1 ? UALevels_needs(m_rankLevel, TheRankInfoStore->getRankInfo(m_rankLevel)->m_skillPointsNeeded) : 0;
+}
+
+//=============================================================================
 /// returns TRUE if rank level really changed.
 Bool Player::setRankLevel(Int newLevel)
 {
@@ -2784,20 +2830,21 @@ Bool Player::setRankLevel(Int newLevel)
 			if (m_sciencePurchasePoints < 0)
 				m_sciencePurchasePoints = 0;
 
-			if (m_skillPoints < rank->m_skillPointsNeeded)
-				m_skillPoints = rank->m_skillPointsNeeded;
+			const Int needed = UALevels_needs(i, rank->m_skillPointsNeeded);
+			if (m_skillPoints < needed)
+				m_skillPoints = needed;
 
 			for (ScienceVec::const_iterator it = rank->m_sciencesGranted.begin(); it != rank->m_sciencesGranted.end(); ++it)
 			{
 				addScience(*it);
 			}
 
-			m_levelDown = rank->m_skillPointsNeeded;
+			m_levelDown = needed;
 		}
 	}
 
 	const RankInfo* nextRank = TheRankInfoStore->getRankInfo(newLevel + 1);
-	m_levelUp = nextRank ? nextRank->m_skillPointsNeeded : INT_MAX;
+	m_levelUp = nextRank ? UALevels_needs(newLevel + 1, nextRank->m_skillPointsNeeded) : INT_MAX;
 	m_rankLevel = newLevel;
 
 	DEBUG_ASSERTCRASH(m_skillPoints >= m_levelDown && m_skillPoints < m_levelUp, ("hmm, wrong"));
@@ -2984,6 +3031,9 @@ Bool Player::canBuild(const ThingTemplate *tmplate) const
 		return false;
 
 	if (tmplate->getBuildable() == BSTATUS_NO)
+		return false;
+
+	if (!UALevels_mayBuild(this, tmplate))		// UA build: a superweapon waits for the fifth level
 		return false;
 
 	if (tmplate->getBuildable() == BSTATUS_IGNORE_PREREQUISITES)

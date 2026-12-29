@@ -59,7 +59,18 @@
 #include "GameClient/Drawable.h"
 #include "GameClient/Eva.h"
 #include "GameClient/GameClient.h"
+#include "GameClient/UAAnnounce.h"
+#include "GameClient/UAPlaces.h"
+#include "GameLogic/UAHide.h"
+#include "GameLogic/UACoalition.h"
+#include "GameLogic/UAHelp.h"
+#include "GameLogic/UABounty.h"
+#include "GameLogic/UAStrong.h"
+#include "GameLogic/UATrade.h"
+#include "GameLogic/UACards.h"
+#include "GameLogic/UATrophy.h"
 #include "GameClient/UAFeed.h"
+#include "GameClient/UASummary.h"
 #include "GameClient/UAHud.h"
 #include "GameClient/InGameUI.h"
 
@@ -118,6 +129,9 @@
 #include "Common/MiscAudio.h"
 #include "Common/AudioEventInfo.h"
 #include "Common/DynamicAudioEventInfo.h"
+#include "GameLogic/UAExp.h"
+#include "GameLogic/UALevels.h"
+#include "GameLogic/UAMenSize.h"
 
 
 #ifdef DEBUG_OBJECT_ID_EXISTS
@@ -1909,7 +1923,11 @@ ObjectShroudStatus Object::getShroudedStatus(Int playerIndex) const
 		return OBJECTSHROUD_CLEAR;
 
 	if (m_partitionData)
-		return m_partitionData->getShroudedStatus(playerIndex);
+	{
+		// UA build: a soldier behind a wreck or a wall is as good as in the fog
+		const ObjectShroudStatus status = m_partitionData->getShroudedStatus(playerIndex);
+		return status <= OBJECTSHROUD_PARTIAL_CLEAR && UAHide_from(this, playerIndex) ? OBJECTSHROUD_FOGGED : status;
+	}
 
 	// This can happen for objects removed from the partition system (e.g.,
 	// for soldiers that are garrisoned inside a building).
@@ -2699,6 +2717,7 @@ void Object::setTriggerAreaFlagsForChangeInPosition()
 	if (!isKindOf(KINDOF_IMMOBILE)) {
 		if (isKindOf(KINDOF_INFANTRY) || isKindOf(KINDOF_VEHICLE) ) {
 			TheGameClient->notifyTerrainObjectMoved(this);
+			UASight_moved(this);		// UA build
 		}
 	}
 
@@ -3011,12 +3030,15 @@ void Object::scoreTheKill( const Object *victim )
 	// Do stuff that has nothing to do with experience points here, like tell our Player we killed something
 	/// @todo Multiplayer score hook location?
 	UAFeed_destroyed( victim );
+	UASummary_died( victim );
+	UAAnnounce_killed( this, victim );
 
 	Player* victimController = victim->getControllingPlayer();
 	// if the other player is not a playable side (i.e. they are civilian, observer, whatever)
 	// we shouldn't count the kill.
 	if (victimController->isPlayableSide() == FALSE)
 	{
+		UABounty_killed(this, victim, 0);		// UA build: the troops of the lanes are such a side, they pay a little
 		return;
 	}
 
@@ -3045,8 +3067,18 @@ void Object::scoreTheKill( const Object *victim )
 	if (controller)
 	{
 		controller->getScoreKeeper()->addObjectDestroyed(victim);
-		controller->addSkillPointsForKill(this, victim);
-		controller->doBountyForKill(this, victim);
+		UASummary_killed(this, victim);
+		if (UALevels_on())					// UA build: experience of the levels in the place of the general's points
+			UAExp_killed(this, victim);
+		else
+			controller->addSkillPointsForKill(this, victim);
+		if (UAHud_sideOfObject(this) == 0)	// UA build: with two sides UABounty pays
+			controller->doBountyForKill(this, victim);
+		UATrade_killed(controller, victim);
+		UACoalition_killed(controller, victim);
+		UABounty_killed(this, victim, UAHelp_killed(this, victim));
+		UATrophy_killed(victim);
+		UACards_killed(victim);
 	}
 
 	// Now handle experience, if we can gain any
@@ -3145,7 +3177,7 @@ Bool Object::isSelectable() const
 //-------------------------------------------------------------------------------------------------
 Bool Object::isMassSelectable() const
 {
-	return isSelectable() && !isKindOf(KINDOF_STRUCTURE);
+	return isSelectable() && !isKindOf(KINDOF_STRUCTURE) && !testStatus(OBJECT_STATUS_MASKED);		// UA build: a wounded man stays where he is when the squad is sent on
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -3475,7 +3507,7 @@ Bool Object::isUsingAirborneLocomotor() const
 void Object::getHealthBoxPosition(Coord3D& pos) const
 {
 	pos = *getPosition();
-	pos.z += getGeometryInfo().getMaxHeightAbovePosition() + 10;
+	pos.z += getGeometryInfo().getMaxHeightAbovePosition() * UAMen_size(this) + 10;		// UA build: a larger man
 	pos.add(m_healthBoxOffset);
 
 	// this needs to get moved to the mobspawnerupdate
@@ -4701,6 +4733,8 @@ void Object::onCapture( Player *oldOwner, Player *newOwner )
 
 	// this gets the new owner some points
 	newOwner->getScoreKeeper()->addObjectCaptured(this);
+	UAExp_captured(this, newOwner);
+	UAPlaces_captured(this, oldOwner, newOwner);
 
 	// rip through the behavior modules and call the onCapture for any modules that care
 	for( BehaviorModule **module = m_behaviors; *module; ++module )
@@ -5183,7 +5217,11 @@ void Object::look()
 				}
 
 				Coord3D pos = *getPosition();
-				ThePartitionManager->doShroudReveal( pos.x, pos.y, shroudClearingRange, lookingMask );
+				// UA build: woods and hills close the view on the Rubizh map
+				if( UASight_isBlocked( this ) )
+					ThePartitionManager->doSight( this, &pos, shroudClearingRange, lookingMask, &m_partitionLastLook->m_seen );
+				else
+					ThePartitionManager->doShroudReveal( pos.x, pos.y, shroudClearingRange, lookingMask );
 
 				m_partitionLastLook->m_where = pos;
 				m_partitionLastLook->m_forWhom = lookingMask;
@@ -5233,11 +5271,7 @@ void Object::unlook()
 		return;
 	}
 
-	ThePartitionManager->queueUndoShroudReveal(m_partitionLastLook->m_where.x,
-																				m_partitionLastLook->m_where.y,
-																				m_partitionLastLook->m_howFar,
-																				m_partitionLastLook->m_forWhom
-																				);
+	ThePartitionManager->queueUndoSight(m_partitionLastLook);		// UA build: with the squares that were seen
 
 //			DEBUG_LOG(( "A %s queues an unlook at %f, %f for %x at range %f",
 //									getTemplate()->getName().str(),
@@ -5488,6 +5522,17 @@ void Object::doTempWeaponBonus( WeaponBonusConditionType status, UnsignedInt dur
 }
 
 //-------------------------------------------------------------------------------------------------
+UnsignedInt Object::uaBonusEnds() const
+{
+	return m_tempWeaponBonusHelper ? m_tempWeaponBonusHelper->uaEnds() : 0;
+}
+
+UnsignedInt Object::uaStatusEnds( ObjectStatusTypes status ) const
+{
+	return m_statusDamageHelper ? m_statusDamageHelper->uaEnds(status) : 0;
+}
+
+//-------------------------------------------------------------------------------------------------
 void Object::notifySubdualDamage( Real amount )
 {
 	if(m_subdualDamageHelper)
@@ -5535,7 +5580,7 @@ SpecialPowerModuleInterface *Object::getSpecialPowerModule( const SpecialPowerTe
 void Object::doSpecialPower( const SpecialPowerTemplate *specialPowerTemplate, UnsignedInt commandOptions, Bool forced )
 {
 
-	if (isDisabled())
+	if (isDisabled() || UAStrong_hushed(this))
 		return;
 
 	// sanity
@@ -5555,7 +5600,7 @@ void Object::doSpecialPower( const SpecialPowerTemplate *specialPowerTemplate, U
 void Object::doSpecialPowerAtObject( const SpecialPowerTemplate *specialPowerTemplate, Object *obj, UnsignedInt commandOptions, Bool forced )
 {
 
-	if (isDisabled())
+	if (isDisabled() || UAStrong_hushed(this))
 		return;
 
 	// sanity
@@ -5575,7 +5620,7 @@ void Object::doSpecialPowerAtLocation( const SpecialPowerTemplate *specialPowerT
 																			 const Coord3D *loc, Real angle, UnsignedInt commandOptions, Bool forced )
 {
 
-	if (isDisabled())
+	if (isDisabled() || UAStrong_hushed(this))
 		return;
 
 	// sanity
@@ -5595,7 +5640,7 @@ void Object::doSpecialPowerAtLocation( const SpecialPowerTemplate *specialPowerT
 void Object::doSpecialPowerUsingWaypoints( const SpecialPowerTemplate *specialPowerTemplate, const Waypoint *way, UnsignedInt commandOptions, Bool forced )
 {
 
-	if (isDisabled())
+	if (isDisabled() || UAStrong_hushed(this))
 		return;
 
 	// sanity

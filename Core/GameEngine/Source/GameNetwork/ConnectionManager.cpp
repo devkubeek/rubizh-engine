@@ -27,6 +27,9 @@
 
 #include "Compression.h"
 #include "GameNetwork/UAPause.h"
+#include "GameNetwork/UAReturn.h"
+#include "GameNetwork/UALead.h"
+#include "GameNetwork/UASteps.h"
 #include "WWLib/strtok_r.h"
 #include "Common/AudioEventRTS.h"
 #include "Common/CRCDebug.h"
@@ -40,7 +43,9 @@
 #include "Common/RandomValue.h"
 #include "Common/Recorder.h"
 
+#include "GameClient/UAChat.h"
 #include "GameClient/UAHud.h"
+#include "GameClient/UALang.h"
 #include "GameClient/Diplomacy.h"
 #include "GameClient/GameText.h"
 #include "GameClient/MessageBox.h"
@@ -738,29 +743,35 @@ void ConnectionManager::processChat(NetChatCommandMsg *msg)
 {
 	UnicodeString unitext;
 	UnicodeString name;
-	const UnsignedInt playerID = msg->getPlayerID();
+	UnsignedInt playerID = msg->getPlayerID();
 	if (playerID >= MAX_SLOTS) {
 		return;
 	}
+	// UA build: a player who has come back speaks through the copy that hosts him
+	UnicodeString text = msg->getText();
+	Int speaker = -1;
+	if (UAReturn_carriesChat(msg->getText(), text, speaker))
+		playerID = speaker;
 	//DEBUG_LOG(("processChat(): playerID = %d", playerID));
-	if (playerID == m_localSlot) {
+	if (speaker >= 0) {
+		name = ThePlayerList->getPlayerFromSlotIndex(speaker)->getPlayerDisplayName();
+	} else if (playerID == m_localSlot) {
 		name = m_localUser->GetName();
 		//DEBUG_LOG(("connection is null, using %ls", name.str()));
 	} else if ((m_connections[playerID] != nullptr) && (m_connections[playerID]->isQuitting() == FALSE)) {
 		name = m_connections[playerID]->getUser()->GetName();
 		//DEBUG_LOG(("connection is non-null, using %ls", name.str()));
 	}
-	if (UAPause_handleChat(msg->getText(), name))
+	UAReturn_heard(playerID, msg->getPlayerMask(), text);
+	if (UAPause_handleChat(text, name))
 		return;
-	unitext.format(L"[%ls] %ls", name.str(), msg->getText().str());
-	// UA build: say who the line is for; a line that skips somebody is for allies
+	unitext.format(L"[%ls] %ls", name.str(), text.str());
+	Bool allies = FALSE;	// UA build: a line that skips somebody is for allies
 	if (UAHud_on() && ThePlayerList)
 	{
-		Bool allies = FALSE;
 		for (Int i = 0; i < MAX_SLOTS; ++i)
 			if (ThePlayerList->getPlayerFromSlotIndex(i) && !(msg->getPlayerMask() & (1 << i)))
 				allies = TRUE;
-		unitext.format(allies ? L"[\u0421\u043e\u044e\u0437\u043d\u0438\u043a\u0430\u043c] %ls: %ls" : L"[\u0423\u0441\u0456\u043c] %ls: %ls", name.str(), msg->getText().str());
 	}
 //	DEBUG_LOG(("ConnectionManager::processChat - got message from player %d (mask %8.8X), message is %ls", playerID, msg->getPlayerMask(), unitext.str()));
 
@@ -779,11 +790,16 @@ void ConnectionManager::processChat(NetChatCommandMsg *msg)
 	{
 		RGBColor rgb;
 		rgb.setFromInt(player->getPlayerColor());
-		TheInGameUI->messageColor(&rgb, L"%ls", unitext.str());
+		if (UAHud_on())
+			UAChat_say(player, name, allies, text);		// with a sound of its own
+		else
+		{
+			TheInGameUI->messageColor(&rgb, L"%ls", unitext.str());
 
-		// feedback for received chat messages in-game
-		AudioEventRTS audioEvent("GUICommunicatorIncoming");
-		TheAudio->addAudioEvent(&audioEvent);
+			// feedback for received chat messages in-game
+			AudioEventRTS audioEvent("GUICommunicatorIncoming");
+			TheAudio->addAudioEvent(&audioEvent);
+		}
 	}
 }
 
@@ -964,6 +980,7 @@ void ConnectionManager::processFrameInfo(NetFrameCommandMsg *msg) {
 		if (m_frameData[playerID] != nullptr) {
 //			DEBUG_LOG(("ConnectionManager::processFrameInfo - player %d, frame %d, command count %d, received on frame %d", playerID, msg->getExecutionFrame(), msg->getCommandCount(), TheGameLogic->getFrame()));
 			m_frameData[playerID]->setFrameCommandCount(msg->getExecutionFrame(), msg->getCommandCount());
+			UALead_arrived(playerID, msg->getExecutionFrame());
 		}
 	}
 }
@@ -1138,6 +1155,19 @@ Bool ConnectionManager::areAllQueuesEmpty() {
 
 Bool ConnectionManager::canILeave() {
 	return areAllQueuesEmpty();
+}
+
+AsciiString ConnectionManager::uaWaitsFor(UnsignedInt frame) {
+	AsciiString out, one;
+	for (Int i = 0; i < MAX_SLOTS; ++i) {
+		const Bool missing = m_frameData[i] != nullptr && !m_frameData[i]->getIsQuitting() && m_frameData[i]->getCommandCount(frame) != m_frameData[i]->getFrameCommandCount(frame);
+		const Bool unsent = m_connections[i] != nullptr && !m_connections[i]->isQueueEmpty();
+		if (missing || unsent) {
+			one.format(" player %d:%s%s", i, missing ? " no orders" : "", unsent ? " has not answered" : "");
+			out.concat(one);
+		}
+	}
+	return out;
 }
 
 /**
@@ -1374,7 +1404,7 @@ void ConnectionManager::updateRunAhead(Int oldRunAhead, Int frameRate, Bool didS
 //			if (didSelfSlug) {
 //				m_fpsAverages[m_localSlot] = frameRate;
 //			} else {
-				m_fpsAverages[m_localSlot] = m_frameMetrics.getAverageFPS();
+				m_fpsAverages[m_localSlot] = UASteps_pace(m_frameMetrics.getAverageFPS());	// UA build: steps, not pictures
 //			}
 			if (didSelfSlug) {
 				//DEBUG_LOG(("ConnectionManager::updateRunAhead - local player run ahead metrics, fps = %d, actual fps = %d, latency = %f, didSelfSlug = true", m_fpsAverages[m_localSlot], m_frameMetrics.getAverageFPS(), m_latencyAverages[m_localSlot]));
@@ -1487,7 +1517,7 @@ void ConnectionManager::updateRunAhead(Int oldRunAhead, Int frameRate, Bool didS
 //			if (didSelfSlug) {
 //				msg->setAverageFps(frameRate);
 //			} else {
-				msg->setAverageFps(m_frameMetrics.getAverageFPS());
+				msg->setAverageFps(UASteps_pace(m_frameMetrics.getAverageFPS()));
 //			}
 			if (didSelfSlug) {
 				//DEBUG_LOG(("ConnectionManager::updateRunAhead - average latency = %f, average fps = %d, actual fps = %d, didSelfSlug = true", m_frameMetrics.getAverageLatency(), m_frameMetrics.getAverageFPS(), m_frameMetrics.getAverageFPS()));

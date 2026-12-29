@@ -105,6 +105,7 @@ public:
 	{}
 
 	void updateCache();
+	void refreshNames();		///< UA build: names of the maps after a change of the language
 
 	AsciiString getMapDir() const;
 	AsciiString getUserMapDir() const;

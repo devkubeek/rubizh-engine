@@ -175,6 +175,11 @@ public:
 
 	Path *getMoveAwayFromPath(Object *obj, Object *otherObj, Path *pathToAvoid, Object *otherObj2, Path *pathToAvoid2);
 
+	PathfindLayerEnum uaAddPontoon( Bridge *deck );		///< UA build: a crossing that comes while the match runs, LAYER_GROUND = no layer left
+	Bool uaAtPontoon( PathfindLayerEnum layer, Int x, Int y );
+	void uaDropPontoon( PathfindLayerEnum layer );		///< UA build: a sunk one, its layer is free again
+	void uaPontoonSeen( PathfindLayerEnum layer, Int side, Bool seen ) { m_layers[layer].uaSetSeen(side, seen); }
+	void uaSearchFor( const Object *obj );						///< for whom the next search is, see PathfindLayer::uaIsHidden
 	void changeBridgeState( PathfindLayerEnum layer, Bool repaired );
 
 	Bool findBrokenBridge(const LocomotorSet &locomotorSet, const Coord3D *from, const Coord3D *to, ObjectID *bridgeID);
@@ -345,6 +350,9 @@ protected:
 
 	void checkChangeLayers(PathfindCell *parentCell);
 
+	/// UA build: true only if no way can reach the goal from the cells of the running search (the goal lies in a small closed off place)
+	Bool uaGoalClosedOff(const Object *obj, const LocomotorSet& locomotorSet, const ICoord2D &goal, Bool isHuman, Bool isCrusher, Bool centerInCell, Int radius);
+
 	bool checkCellOutsideExtents(ICoord2D& cell);
 
 #if defined(RTS_DEBUG)
@@ -379,6 +387,7 @@ private:
 	Int						m_numWallPieces;
 	Real					m_wallHeight;
 
+	Int						m_uaSide;			///< the side the running search is for, 0 = nobody's
 	Int						m_moveAlliesDepth;
 #if !RETAIL_COMPATIBLE_PATHFINDING
 	ObjectID			m_moveAlliesObjects[MOVE_ALLIES_MAX_DEPTH];	///< Object of each active moveAllies call, by depth.

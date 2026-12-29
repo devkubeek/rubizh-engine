@@ -68,6 +68,7 @@
 #include "GameLogic/Module/SpecialPowerModule.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/Powers.h"
+#include "GameLogic/ScriptEngine.h"
 #include "GameLogic/Weapon.h"
 
 #include "Common/UnitTimings.h" //Contains the DO_UNIT_TIMINGS define jba.
@@ -127,9 +128,16 @@ static void parseKindOfFromINI(INI* ini, void* instance, void *store, const void
 */
 
 // NOTE NOTE NOTE -- s_objectFieldParseTable and s_objectReskinFieldParseTable must be updated in tandem -- see comment above
+/// UA build: four widths, front back left right
+static void uaParseSoftEdge( INI *ini, void *, void *store, const void * )
+{
+	for (Int i = 0; i < 4; ++i)
+		((Real *)store)[i] = ini->scanReal(ini->getNextToken());
+}
+
 const FieldParse ThingTemplate::s_objectFieldParseTable[] =
 {
-	{ "DisplayName",					INI::parseAndTranslateLabel,					nullptr,								offsetof( ThingTemplate, m_displayName ) },
+	{ "DisplayName",					UALabelText::parse,							nullptr,								offsetof( ThingTemplate, m_displayName ) },
 	{ "RadarPriority",				INI::parseByteSizedIndexList,					RadarPriorityNames, offsetof( ThingTemplate, m_radarPriority ) },
 	{ "TransportSlotCount",		INI::parseUnsignedByte,								nullptr,		offsetof( ThingTemplate, m_transportSlotCount ) },
 	{ "FenceWidth",						INI::parseReal,												nullptr,		offsetof( ThingTemplate, m_fenceWidth ) },
@@ -145,6 +153,7 @@ const FieldParse ThingTemplate::s_objectFieldParseTable[] =
 
 	{ "FactoryExitWidth",			INI::parseReal,												nullptr,		offsetof( ThingTemplate, m_factoryExitWidth ) },
 	{ "FactoryExtraBibWidth",	INI::parseReal,												nullptr,		offsetof( ThingTemplate, m_factoryExtraBibWidth ) },
+	{ "UASoftEdge",					uaParseSoftEdge,									nullptr,		offsetof( ThingTemplate, m_uaSoftEdge ) },
 
 	{ "SkillPointValue",			ThingTemplate::parseIntList,					(void*)LEVEL_COUNT,		offsetof( ThingTemplate, m_skillPointValues ) },
 	{ "ExperienceValue",			ThingTemplate::parseIntList,					(void*)LEVEL_COUNT,		offsetof( ThingTemplate, m_experienceValues ) },
@@ -1051,6 +1060,8 @@ ThingTemplate::ThingTemplate() :
 	m_placementViewAngle = 0.0f;
 	m_factoryExitWidth = 0.0f;
 	m_factoryExtraBibWidth = 0.0f;
+	for (Real& soft : m_uaSoftEdge)
+		soft = 0.0f;
 
 	m_selectedPortraitImage = nullptr;
 	m_buttonImage = nullptr;
@@ -1383,7 +1394,9 @@ void ThingTemplate::initForLTA(const AsciiString& name)
 	m_assetScale = 1.0f;
 	m_instanceScaleFuzziness = 0.0f;	///< tolerance to randomly vary scale per instance
 	m_structureRubbleHeight = 0.0f;		// zero means "use global default"
-	m_displayName.translate( name );
+	UnicodeString plainName;
+	plainName.translate( name );
+	m_displayName.set( plainName );
 	m_shadowType = SHADOW_VOLUME;
 
 	m_geometryInfo.set(GEOMETRY_SPHERE, false, 10.0, 10.0, 10.0);
@@ -1496,8 +1509,14 @@ UnsignedInt ThingTemplate::getMaxSimultaneousOfType() const
 {
   if ( m_maxSimultaneousDeterminedBySuperweaponRestriction && TheGameLogic )
   {
-    return TheGameLogic->getSuperweaponRestriction();
+    // UA build, Rubizh map: one superweapon for each player, whatever the lobby says
+    const UnsignedInt most = TheGameLogic->getSuperweaponRestriction();
+    return most == 0 && TheScriptEngine && TheScriptEngine->getCounter("RzA6Clock") ? 1 : most;
   }
+
+  // UA build, Rubizh map: one headquarters for each player; when it is lost it can be built again
+  if ( m_maxSimultaneousOfType == 0 && isKindOf( KINDOF_COMMANDCENTER ) && isKindOf( KINDOF_STRUCTURE ) && TheScriptEngine && TheScriptEngine->getCounter("RzA6Clock") )
+    return 1;
 
   return m_maxSimultaneousOfType;
 }

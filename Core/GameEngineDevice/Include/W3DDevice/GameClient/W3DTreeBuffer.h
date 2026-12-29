@@ -59,6 +59,8 @@
 #include "Common/GameType.h"
 #include "Common/AsciiString.h"
 #include "Common/GlobalData.h"
+#include <vector>
+#include "WW3D2/dx8fvf.h"
 
 //-----------------------------------------------------------------------------
 //           Forward References
@@ -122,6 +124,7 @@ typedef struct {
 
 	Int			firstIndex;				///< First index in the vertex buffer for this tree.
 	Int     bufferNdx;				///< Which vertex buffer this is in.
+	Int			uaIndexAt, uaIndexCount;	///< UA build: its part of the index buffer; good while bufferNdx is not -1
 
 	// Topple parameters. [7/7/2003]
 	Real					m_angularVelocity;				///< Velocity in degrees per frame (or is it radians per frame?)
@@ -217,6 +220,12 @@ public:
 	void setBounds(const Region2D &bounds) {m_bounds = bounds;}
 	/// Draws the trees.  Uses camera for culling.
 	void drawTrees(CameraClass * camera, RefRenderObjListIterator *pDynamicLightsIterator);
+	/// UA build: the same trees for the shadow map of the sun; the transforms of the sun are set already
+	void drawTreesFromSun(Bool fogOfWar = FALSE);
+	/// UA build: the trees round this place are loaded too, also when the picture does not show them (video report); radius 0: no longer
+	void uaLoadAlso(Real x, Real y, Real radius);
+	/// the next drawTreesFromSun leaves out the trees that stand between these two places
+	void uaKeepClear(const Vector3 &eye, const Vector3 &target, Real round);
 	/// Called when the view changes, and sort key needs to be recalculated.
 	/// Normally sortKey gets calculated when a tree becomes visible.
 	void doFullUpdate() {m_updateAllKeys = true;};
@@ -232,13 +241,13 @@ public:
 private:
 	enum { MAX_TREE_VERTEX=30000,
 					MAX_TREE_INDEX=60000,
-					MAX_TREES=4000};
+					MAX_TREES=6000};	// UA build: was 4000, the mountains round the Rubizh map are wooded
 	// GeneralsX @bugfix fbraz3 13/11/2026 Increase tree buffer count to 4 (120k verts / 240k indices) to prevent foliage drop on zoomed-out/extended draw distance views
 	enum {MAX_TYPES = 64,
 				MAX_TILES = 512,
 				NUM_SWAY_ENTRIES = 100,
 				MAX_SWAY_TYPES = 10,
-				MAX_BUFFERS = 4,
+				MAX_BUFFERS = 10,	// UA build: was 4, the trees of the Rubizh map have up to 320 vertices
 				SORT_ITERATIONS_PER_FRAME=10};
 	enum {PARTITION_WIDTH_HEIGHT = 100};
 	enum {MAX_MODEL_SHADOWS = 1024,		///< object trees on a map; Golden Oasis has 278 palms
@@ -266,6 +275,8 @@ private:
 	Int			m_numTrees;						///< Number of trees in m_trees.
 	Bool		m_anythingChanged;	///< Set to true if visibility or sorting changed.
 	Bool		m_anyPushChanged;		///< Set to true if push aside is active.
+	Real		m_uaAlsoX = 0.0f, m_uaAlsoY = 0.0f, m_uaAlsoRadius = 0.0f;
+	Bool uaAlso(const SphereClass &what) const { return m_uaAlsoRadius > 0.0f && sqr(what.Center.X - m_uaAlsoX) + sqr(what.Center.Y - m_uaAlsoY) < sqr(m_uaAlsoRadius); }
 	Bool		m_updateAllKeys;  ///< Set to true when the view changes.
 	Bool		m_initialized;		///< True if the subsystem initialized.
 	Bool		m_isTerrainPass;  ///< True if the terrain was drawn in this W3D scene render pass.
@@ -282,6 +293,25 @@ private:
 	Real		m_curSwayOffset[MAX_SWAY_TYPES];
 	Real		m_curSwayStep[MAX_SWAY_TYPES];
 	Real		m_curSwayFactor[MAX_SWAY_TYPES];
+	Bool m_loadedForSunMap;	///< UA build: the buffers hold no shadows laid on the ground
+	/// UA build: the finished vertices of a tree that stands still. Filling the buffers again is then only copying.
+	struct UAReady
+	{
+		std::vector<VertexFormatXYZNDUV1> vertices;
+		Int type;
+		Vector3 location;
+		Real scale, sin, cos;
+		Int swayType;
+		UnsignedInt light;	///< number of the light it was lit with
+	};
+	std::vector<UAReady> m_ready;
+	std::vector<unsigned char> m_litBy;	///< the light itself
+	UnsignedInt m_lightNumber;	///< goes up with every change of the light
+	Bool m_oldLight;	///< some of the loaded trees still wait for the new light
+	Bool lightChanged();	///< true once after every change of the light
+	std::vector<unsigned char> m_readyFor;	///< texture places the vertices were made with
+	void checkReady();	///< drops them when the texture has changed
+	Vector4 m_lastSway[MAX_SWAY_TYPES];	///< UA build: as the trees stood in the last picture
 
 	W3DProjectedShadow *m_shadow;
 
@@ -302,6 +332,7 @@ protected:
 	Bool loadTreesInVertexAndIndexBuffers(RefRenderObjListIterator *pDynamicLightsIterator); ///< Fills the index and vertex buffers for drawing.
 	void updateVertexBuffer(); ///< Fills the index and vertex buffers for drawing.
 	// GeneralsX @bugfix fbraz3 13/11/2026 Separate batched draw helper for silhouette shadow pass and upright foliage pass
+	std::vector<std::pair<Int, Int> > m_uaClear[MAX_BUFFERS];	///< UA build: parts of the index buffers that are left out: from, to
 	void drawTreeBuffers(Bool shadowPass); ///< Draws batched tree vertex/index buffers.
 	void drawModelShadows(CameraClass *camera, Real stretchX, Real stretchY); ///< the object trees' shadows
 	Int  addShadowTexture(TextureClass *tex);	///< index of this texture in the shadow list, adding it if new

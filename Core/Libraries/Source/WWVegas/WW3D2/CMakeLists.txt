@@ -205,6 +205,8 @@ set(WW3D2_SRC
     #textdraw.cpp # unused
     textdraw.h
     texture.cpp
+    UALess.cpp
+    UALess.h
     texture.h
     textureatlas.cpp
     textureatlas.h

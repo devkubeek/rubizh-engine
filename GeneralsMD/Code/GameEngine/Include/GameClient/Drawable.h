@@ -37,6 +37,7 @@
 #include "GameClient/Color.h"
 #include "WWMath/matrix3d.h"
 #include "GameClient/DrawableInfo.h"
+#include "GameLogic/UARide.h"
 
 // FORWARD REFERENCES /////////////////////////////////////////////////////////////////////////////
 class PositionalSound;
@@ -151,6 +152,7 @@ public:
 	Real m_wobble;							///< for wobbling
   Real m_yawModulator;        ///< for the swimmy soft hover of a helicopter
   Real m_pitchModulator;        ///< for the swimmy soft hover of a helicopter
+	UARideLean m_uaRide;				///< UA build: hull of a tracked machine on its springs, only the picture
 	TWheelInfo m_wheelInfo;			///< Wheel offset & angle info for a wheeled type locomotor.
 
 	DrawableLocoInfo();
@@ -299,6 +301,8 @@ class Drawable : public Thing,
 
 public:
 
+	const Coord3D &uaShift() const { return m_uaShift; }	///< UA build: from where it is for the game to where it was drawn, see uaGlide
+
 	Drawable( const ThingTemplate *thing, DrawableStatusBits statusBits = DRAWABLE_STATUS_DEFAULT );
 
 	void onDestroy();																							///< run from GameClient::destroyDrawable
@@ -334,6 +338,8 @@ public:
 	// can spontaneously hide via stealth. (srj)
 	//
 	Bool isDrawableEffectivelyHidden() const { return m_hidden || m_hiddenByStealth; }
+	Bool uaInside() const { return m_uaInside; }
+	Bool uaBarPlace( IRegion2D *bar ) const;							///< UA build: where its health bar is drawn; FALSE = it is off the screen
 
 	void setSelectable( Bool selectable );												///< Changes the drawables selectability
 	Bool isSelectable() const;
@@ -642,6 +648,11 @@ protected:
 	};
 
 	Bool calcPhysicsXform(PhysicsXformInfo& info);
+	Bool uaFlightXform(PhysicsXformInfo& info);	///< UA build
+public:
+	Bool uaGround(Real *pitch, Real *roll, Real *height) const;		///< UA build: how wheels or tracks stand on the ground, without the lean of the hull
+	void uaLean(Real *pitch, Real *roll) const;		///< UA build, for the self-test: how the hull is drawn now
+protected:
 	void calcPhysicsXformThrust(const Locomotor *locomotor, PhysicsXformInfo& info);
 	void calcPhysicsXformHoverOrWings(const Locomotor *locomotor, PhysicsXformInfo& info);
 	void calcPhysicsXformTreads(const Locomotor *locomotor, PhysicsXformInfo& info);
@@ -712,6 +723,14 @@ private:
 
 	PhysicsXformInfo* m_physicsXform;
 
+	void uaGlide( Matrix3D *mtx );	///< UA build: troops move thirty times a second; between two steps of the game they are drawn on their way
+	Matrix3D m_uaFrom, m_uaTo;		///< at the last step of the game and at this one, only for the picture
+	UnsignedInt m_uaFrame;
+	Coord3D m_uaShift;				///< from where it is for the game to where it was drawn
+	struct UADroneMotion *m_uaDrone;	///< UA build: how a drone leans and hums, only for eye and ear; lazily allocated
+	UnsignedInt m_uaBorn;							///< UA build: the step of the game it was made in, a new drone starts its motors
+	friend Bool UADroneMotion_sound( Drawable *draw, struct UADroneSound *sound );
+
 	RefCountPtr<DynamicAudioEventRTS> m_ambientSound;		///< sound module for ambient sound (lazily allocated)
 
 	Module** m_modules[NUM_DRAWABLE_MODULE_TYPES];
@@ -740,6 +759,7 @@ private:
 	Byte m_selected;						///< drawable is selected or not
 	Bool m_hidden;							///< drawable is "hidden" or not (overrides stealth effects)
 	Bool m_hiddenByStealth;			///< drawable is hidden due to stealth
+	Bool m_uaInside;						///< UA build: still in the hull of his carrier, only drawing, not saved
 	Bool m_instanceIsIdentity;	///< If true, instance matrix can be skipped
 	Bool m_drawableFullyObscuredByShroud;	///<drawable is hidden by shroud/fog
   Bool m_ambientSoundEnabled;

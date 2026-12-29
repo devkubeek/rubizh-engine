@@ -770,16 +770,8 @@ void CustomMatchPreferences::setSuperweaponRestricted( Bool superweaponRestricte
 static const char startingCashKey[] = "StartingCash";
 Money CustomMatchPreferences::getStartingCash() const
 {
-  const_iterator it = find(startingCashKey);
-  if (it == end())
-  {
-    return TheMultiplayerSettings->getDefaultStartingMoney();
-  }
-
-  Money money;
-  money.deposit( strtoul( it->second.str(), nullptr, 10 ), FALSE, FALSE );
-
-  return money;
+  // UA build: every new match starts at the default sum, not at the one chosen last time
+  return TheMultiplayerSettings->getDefaultStartingMoney();
 }
 
 void CustomMatchPreferences::setStartingCash( const Money & startingCash )

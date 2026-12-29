@@ -588,8 +588,9 @@ public:  // ********************************************************************
 	void hideReplayControls();
 	void toggleReplayControls();
 
+	virtual Int getIdleWorkerCount();	// UA build: public, for the key of the next idle builder
+
 private:
-	virtual Int getIdleWorkerCount();
 	virtual Object *findIdleWorker( Object *obj);
 	virtual void showIdleWorkerLayout();
 	virtual void hideIdleWorkerLayout();

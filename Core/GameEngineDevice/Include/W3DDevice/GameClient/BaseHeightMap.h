@@ -34,6 +34,7 @@
 #include "WW3D2/vertmaterial.h"
 #include "Lib/BaseType.h"
 #include "Common/GameType.h"
+#include "Common/GlobalData.h"
 #include "W3DDevice/GameClient/WorldHeightMap.h"
 
 #define MAX_ENABLED_DYNAMIC_LIGHTS 20
@@ -160,6 +161,18 @@ public:
 	void removeTree(DrawableID id);
 	Bool updateTreePosition(DrawableID id, Coord3D location, Real angle);
 	void renderTrees(CameraClass * camera); ///< renders the tree buffer.
+	Int uaPropsFromSun(RenderInfoClass &rinfo, Int first, Int budget);	///< UA build: for the shadow map
+	void uaTreesFromSun();
+	/// UA build: the land round another place than the one on the screen, for the video report. Aim once, then build a few tiles in every picture
+	void uaReportAim(Real x, Real y);
+	void uaReportOver();					///< frees nothing that the next one needs
+	virtual void uaReportBuild(Int tiles) {}
+	virtual void uaReportPlace(Real x, Real y) {}
+	virtual void uaReportGround(RenderInfoClass &rinfo) {}
+	void uaReportThings(RenderInfoClass &rinfo);	///< props and bridges for that camera
+	void uaReportTrees(const Vector3 &eye, const Vector3 &target, Real round);		///< none between the eye and the target
+	enum { UAREPORT_REACH = 620 };
+	void uaMirror(RenderInfoClass &rinfo);	///< UA build: props, bridges and trees upside down, for the water; the slopes of the banks are too flat to show there. Culling is inverted by the caller
 
 	void addProp(Int id, Coord3D location, Real angle, Real scale, const AsciiString &modelName);
 	void removeProp(Int id);
@@ -199,6 +212,8 @@ public:
 	void updateViewImpassableAreas(Bool partial = FALSE, Int minX = 0, Int maxX = 0, Int minY = 0, Int maxY = 0);
 	void drawScorches();
 	void clearAllScorches();
+	virtual Bool uaPrepareLight( const GlobalData::TerrainLighting *ground ) { return TRUE; }	///< UA build: see Display
+	virtual Bool uaPreparingLight() { return FALSE; }	///< that work goes on in updateCenter, which has to be called also while the camera stands still
 	void setTimeOfDay( TimeOfDay tod );
 	void loadRoadsAndBridges(W3DTerrainLogic *pTerrainLogic, Bool saveGame); ///< Load the roads from the map objects.
 	void worldBuilderUpdateBridgeTowers( W3DAssetManager *assetManager, SimpleSceneClass *scene );							///< for the editor updating of bridge tower visuals

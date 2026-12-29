@@ -65,7 +65,7 @@ public:
 	virtual ~RTS3DScene() override;  ///< RTSScene destructor
 
 	/// ray picking against objects in scene
-	Bool castRay(RayCollisionTestClass & raytest, Bool testAll, Int collisionType);
+	Bool castRay(RayCollisionTestClass & raytest, Bool testAll, Int collisionType, Vector3 *uaNormal = nullptr);	///< uaNormal: of the face that was hit, world
 
 	/// customizable renderer for the RTS3DScene
 	virtual void	Customized_Render( RenderInfoClass &rinfo ) override;
@@ -96,6 +96,13 @@ public:
 	virtual void draw() override;
 	virtual void reset() override {}
 	void doRender(CameraClass * cam);
+	/// UA build: queues and draws all that throws a shadow. seen: a camera that looks from the sun, only to leave out what is outside
+	Int uaDrawReport(CameraClass &seen, Real water, ObjectID without, const Vector3 &target, Real round);	///< UA build: the world for the video report; water: its height
+	Int uaDrawInWater(CameraClass &mirrored);	///< UA build: what the river reflects
+	/// UA build: draws the player's own troops alone; where they are goes into around. Returns how many
+	Int uaDrawOwn(CameraClass &camera, std::vector<SphereClass> &around);
+	static UnsignedInt s_uaStillFrame;	///< UA build: frame of the game when the map of what stands, that is in use, was begun
+	Int uaDrawFromSun(CameraClass &seen, Int *still, Int budget, UnsignedInt *standing = nullptr);
 
 protected:
 	void renderOneObject(RenderInfoClass &rinfo, RenderObjClass *robj, Int localPlayerIndex);

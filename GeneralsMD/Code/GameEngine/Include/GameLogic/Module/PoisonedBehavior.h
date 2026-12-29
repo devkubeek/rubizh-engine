@@ -70,6 +70,7 @@ public:
 
 	// BehaviorModule
 	virtual DamageModuleInterface* getDamage() override { return this; }
+	UnsignedInt uaEnds() const { return m_poisonOverallStopFrame; }		///< UA build: frame, 0 = not poisoned
 
 	// DamageModuleInterface
 	virtual void onDamage( DamageInfo *damageInfo ) override;

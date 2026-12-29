@@ -41,6 +41,7 @@
 #include "Common/GlobalData.h"
 #include "Common/Xfer.h"
 
+#include "GameClient/UAPlaces.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/Eva.h"
 #include "GameClient/GameWindowManager.h"
@@ -1152,7 +1153,8 @@ void Radar::tryInfiltrationEvent( const Object *obj )
 	//
 
 	// display message
-	TheInGameUI->message( "RADAR:Infiltration" );
+	if( !UAPlaces_warns( obj ) )		// UA build: it names the place
+		TheInGameUI->message( "RADAR:Infiltration" );
 
 	// play audio event
 	static AudioEventRTS infiltrationWarningSound = TheAudio->getMiscAudio()->m_radarInfiltrationSound;

@@ -228,6 +228,8 @@ public:
 	void healCompletely();														///< Restore max health to this Object
 	void notifySubdualDamage( Real amount );///< At this level, we just pass this on to our helper and do a special tint
 	void doStatusDamage( ObjectStatusTypes status, Real duration );///< At this level, we just pass this on to our helper
+	UnsignedInt uaBonusEnds() const;																				///< UA build, for the signs: frame, 0 = no bonus for a time
+	UnsignedInt uaStatusEnds( ObjectStatusTypes status ) const;							///< the same for a status that a weapon gave
 	void doTempWeaponBonus( WeaponBonusConditionType status, UnsignedInt duration );///< At this level, we just pass this on to our helper
 
 	void scoreTheKill( const Object *victim );						///< I just killed this object.
@@ -389,7 +391,12 @@ public:
 
 	// UA build: the cage against drones from the shop (UACage.cpp)
 	Bool uaHasCage() const { return m_uaCage; }
-	void uaSetCage( Bool has ) { m_uaCage = has; }
+	void uaSetCage( Bool has ) { m_uaCage = has; m_uaCageLeft = has ? 1.0f : 0.0f; }
+	Real uaCageLeft() const { return m_uaCageLeft; }			///< 1 = new, 0 = none
+	void uaSetCageLeft( Real left ) { m_uaCageLeft = left; }
+	// UA build: the jammer against small drones from the shop (UAJammer.cpp)
+	Bool uaHasJammer() const { return m_uaJammer; }
+	void uaSetJammer( Bool has ) { m_uaJammer = has; }
 	UnsignedByte getCrushableLevel() const;
 
 	Bool hasUpgrade( const UpgradeTemplate *upgradeT ) const ;			///< does this object already have this upgrade
@@ -825,6 +832,8 @@ private:
 	Bool													m_singleUseCommandUsed;
 	Bool													m_isReceivingDifficultyBonus;
 	Bool													m_uaCage = FALSE;				///< UA build: carries a cage against drones
+	Real													m_uaCageLeft = 0.0f;			///< UA build: how much of the cage is left, it wears off with every hit
+	Bool													m_uaJammer = FALSE;			///< UA build: carries a jammer against small drones
 
 };
 

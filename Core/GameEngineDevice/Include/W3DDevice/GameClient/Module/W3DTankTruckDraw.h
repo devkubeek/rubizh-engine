@@ -38,6 +38,7 @@
 #include "W3DDevice/GameClient/Module/W3DModelDraw.h"
 #include "WW3D2/hanim.h"
 #include "WW3D2/rendobj.h"
+#include "W3DDevice/GameClient/UARunningGear.h"
 #include "WW3D2/part_emt.h"
 
 //-------------------------------------------------------------------------------------------------
@@ -105,6 +106,7 @@ protected:
 	enum { DustEffect, DirtEffect, PowerslideEffect };
 	ParticleSystemID m_truckEffectIDs[3];
 
+	Real						m_wheelRadius;		///< UA build: of the wheels of this model, 0 if it has none
 	Real						m_frontWheelRotation;
 	Real						m_rearWheelRotation;
 	Real						m_midFrontWheelRotation;
@@ -128,18 +130,7 @@ protected:
 	/// left and right debris emitters for when tank is moving
 	ParticleSystemID m_treadDebrisIDs[2];
 
-	enum TreadType { TREAD_LEFT, TREAD_RIGHT, TREAD_MIDDLE };	//types of treads for different vehicles
-	enum {MAX_TREADS_PER_TANK=4};
-
-	struct TreadObjectInfo
-	{
-		RenderObjClass	*m_robj;	///<sub-object for tread
-		TreadType	m_type;			///<kind of tread
-		RenderObjClass::Material_Override m_materialSettings;	///<used to set current uv scroll amount.
-	};
-
-	TreadObjectInfo m_treads[MAX_TREADS_PER_TANK];
-	Int m_treadCount;
+	UATracks m_tracks;		///< UA build: run by the way driven
 
 	RenderObjClass *m_prevRenderObj;
 
@@ -152,6 +143,4 @@ protected:
 	void updateBones();
 
 	void stopMoveDebris(); ///< Stop creating debris from the tank treads.
-	void updateTreadObjects(); ///< Update pointers to sub-objects like treads.
-	void updateTreadPositions(Real uvDelta); ///< Update uv coordinates on each tread.
 };

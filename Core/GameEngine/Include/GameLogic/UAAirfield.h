@@ -2,3 +2,9 @@
 #pragma once
 
 void UAAirfield_logicUpdate();		///< once per logic frame
+class Object;
+class Player;
+Bool UAAirfield_prize( const Object *crate, Player *who, UnsignedInt money );		///< the money crate of the airfield is for the whole side. FALSE = another crate
+Real UAAirfield_weak( const Object *victim, Int *breachLeft );	///< how much of a hit it takes, 1 = as ever; frames that a breach still lasts, 0 = none
+void UAAirfield_breach( Int side );		///< self-test: this side has just taken the prize
+Real UAAirfield_damage( const Object *victim, Real amount );		///< gates suffer more while the prize of the third guard lasts

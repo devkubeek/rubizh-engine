@@ -79,6 +79,7 @@ public:
 	}
 
 public:
+	bool							UAAlone = false;	// UA build: while it is captured the animation has no say in it, see UARotors.cpp
 	char							Name[W3D_NAME_LEN];
 	PivotClass *			Parent;
 	Matrix3D					BaseTransform;		// base-pose transform (relative to parent).

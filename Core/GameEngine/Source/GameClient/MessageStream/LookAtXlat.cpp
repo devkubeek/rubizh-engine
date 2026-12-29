@@ -39,7 +39,14 @@
 #include "Common/OptionPreferences.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/PartitionManager.h"
+#include "GameClient/UACamera.h"
+#include "GameClient/UASettings.h"
 #include "GameClient/UAHud.h"
+#include "GameClient/UASignal.h"
+#include "GameClient/UAUnits.h"
+#include "GameClient/GameWindow.h"
+#include "GameClient/GameWindowManager.h"
+#include "Common/Radar.h"
 #include "GameClient/Display.h"
 #include "GameClient/GameText.h"
 #include "GameClient/Mouse.h"
@@ -52,10 +59,137 @@
 #include "GameClient/LookAtXlat.h"
 #include "GameLogic/Module/UpdateModule.h"
 #include "GameLogic/GameLogic.h"
+#include "GameLogic/AIPathfind.h"
+#include "GameLogic/TerrainLogic.h"
 
 #include "Common/GlobalData.h"			// for camera pitch angle only
 
 LookAtTranslator *TheLookAtTranslator = nullptr;
+
+//-----------------------------------------------------------------------------
+// UA build: the way to a place the player asked for, see UACamera.h
+static Bool s_goes = FALSE;
+static Coord3D s_goTo, s_goLast;
+static Coord2D s_goSpeed;
+static Real s_goTime = 0.0f;
+static Bool s_leans = FALSE;				// the way is a lean towards an order, not a jump
+static Bool s_leant = FALSE;				// the camera stands where a lean has left it
+static Coord3D s_leanFrom;					// where the player had put the camera before the first lean
+
+void UACamera_stopGo()
+{
+	s_goes = s_leans = s_leant = FALSE;
+}
+
+void UACamera_go( const Coord3D *to )
+{
+	s_goes = s_leans = s_leant = FALSE;
+	UACamera::s_zoomAt = FALSE;
+	if (!to || !TheTacticalView)
+		return;
+	// things in the air, a camera tied to something and the menu keep the stock jump
+	if (!UACamera::s_on || !TheGameLogic || !TheGameLogic->isInGame() || (TheShell && TheShell->isShellActive())
+		|| TheTacticalView->getCameraLock() != INVALID_ID || TheInGameUI->isCameraTrackingDrawable()
+		|| to->z > TheTerrainLogic->getGroundHeight(to->x, to->y) + PATHFIND_CELL_SIZE_F)
+	{
+		TheTacticalView->userLookAt(to);
+		return;
+	}
+
+	Coord3D pos = TheTacticalView->getPosition();
+	Coord2D way;
+	way.x = to->x - pos.x;
+	way.y = to->y - pos.y;
+	const Real length = way.length();
+	if (length < 1.0f)
+		return;
+	// The picture answers in the first frame: a long way begins at its full speed and only slows down.
+	Real start = 0.5f;
+	if (length > UACamera::GO_WAY)
+	{
+		start = 1.0f;
+		way.x *= UACamera::GO_WAY / length;
+		way.y *= UACamera::GO_WAY / length;
+		pos.x = to->x - way.x;
+		pos.y = to->y - way.y;
+		if (!TheTacticalView->userSetPosition(pos))
+			return;
+		TheTacticalView->userResetPivotToGround();
+	}
+	s_goSpeed.x = way.x * start * 2.0f / UACamera::GO_TIME;
+	s_goSpeed.y = way.y * start * 2.0f / UACamera::GO_TIME;
+	s_goTo = *to;
+	s_goLast = TheTacticalView->getPosition();
+	s_goTime = 0.0f;
+	s_goes = TRUE;
+}
+
+/// a frame, a building or an ability is being aimed: the ground under the mouse has to stand still
+static Bool isAiming()
+{
+	return TheInGameUI->isSelecting() || TheInGameUI->getPendingPlaceType() != nullptr || TheInGameUI->isPlacementAnchored()
+		|| TheInGameUI->getGUICommand() != nullptr;
+}
+
+void UACamera_lean( const ICoord2D &click )
+{
+	const Real strength = UACamera::LEAN_MOST * UASettings_lean() / 100.0f;
+	if (strength <= 0.0f || !UACamera::s_on || !TheTacticalView || !TheGameLogic || !TheGameLogic->isInGame() || (TheShell && TheShell->isShellActive())
+		|| TheTacticalView->getCameraLock() != INVALID_ID || TheInGameUI->isCameraTrackingDrawable() || TheInGameUI->isScrolling() || (s_goes && !s_leans) || UAUnits_rides() || isAiming())
+		return;
+
+	// The point of the ground that comes into the middle: a small part of the way from the middle of the screen to the click.
+	// Taken from the picture, so it is right for every angle and height of the camera.
+	const ICoord2D middle = { TheTacticalView->getWidth() / 2, TheTacticalView->getHeight() / 2 };
+	ICoord2D part;
+	part.x = middle.x + REAL_TO_INT((click.x - middle.x) * 2.0f * strength);
+	part.y = middle.y + REAL_TO_INT((click.y - middle.y) * 2.0f * strength);
+	const Coord3D pos = TheTacticalView->getPosition();
+	Coord3D from, to;
+	if (TheTacticalView->screenToWorldAtZ(&middle, &from, pos.z) == PlaneClass::NO_INTERSECTION
+		|| TheTacticalView->screenToWorldAtZ(&part, &to, pos.z) == PlaneClass::NO_INTERSECTION)
+		return;
+
+	// Several orders lean from the same place. When the player has moved the camera since, that is the new place.
+	if (!s_leant || fabsf(pos.x - s_goLast.x) > 1.0f || fabsf(pos.y - s_goLast.y) > 1.0f)
+		s_leanFrom = pos;
+	if (!s_goes)
+		s_goSpeed.x = s_goSpeed.y = 0.0f;
+	s_goTo = pos;
+	s_goTo.x = s_leanFrom.x + to.x - from.x;
+	s_goTo.y = s_leanFrom.y + to.y - from.y;
+	s_goLast = pos;
+	s_goTime = 0.0f;
+	s_goes = s_leans = s_leant = TRUE;
+}
+
+static void goOn( Bool taken )
+{
+	if (taken)
+		s_leant = FALSE;
+	if (!s_goes)
+		return;
+	Coord3D pos = TheTacticalView->getPosition();
+	// somebody else has put the camera elsewhere; the ground under it and the border of the map move it only a little
+	const Bool moved = fabsf(pos.x - s_goLast.x) > 150.0f || fabsf(pos.y - s_goLast.y) > 150.0f;
+	if (taken || moved || !TheGameLogic->isInGame() || TheTacticalView->getCameraLock() != INVALID_ID || (s_leans && isAiming()))
+	{
+		s_goes = FALSE;
+		return;
+	}
+	const Real dt = UACamera::frameTime();
+	const Real time = s_leans ? UACamera::LEAN_TIME : UACamera::GO_TIME;
+	s_goTime += dt;
+	pos.x = UACamera::spring(pos.x, s_goTo.x, s_goSpeed.x, time, dt);
+	pos.y = UACamera::spring(pos.y, s_goTo.y, s_goSpeed.y, time, dt);
+	UACamera::s_held = TRUE;
+	const Bool mine = TheTacticalView->userSetPosition(pos);
+	TheTacticalView->forceRedraw();
+	s_goLast = pos;
+	const Real there = s_leans ? 0.05f : 0.5f;
+	if (!mine || s_goTime > (s_leans ? 2.0f : 1.0f) || (fabsf(pos.x - s_goTo.x) < there && fabsf(pos.y - s_goTo.y) < there))
+		s_goes = FALSE;
+}
 
 enum
 {
@@ -137,6 +271,7 @@ Bool LookAtTranslator::canScrollAtScreenEdge() const
 
 //-----------------------------------------------------------------------------
 LookAtTranslator::LookAtTranslator() :
+	m_uaPull(UAPULL_NO),
 	m_isScrolling(false),
 	m_isRotating(false),
 	m_isPitching(false),
@@ -145,14 +280,18 @@ LookAtTranslator::LookAtTranslator() :
 	m_middleButtonDownTimeMsec(0),
 	m_lastPlaneID(INVALID_DRAWABLE_ID),
 	m_lastMouseMoveTimeMsec(0),
-	m_scrollType(SCROLL_NONE)
+	m_scrollType(SCROLL_NONE),
+	m_scrollStopTime(UACamera::SCROLL_STOP)
 {
+	m_scrollSpeed.x = m_scrollSpeed.y = 0.0f;
+	m_uaPullSpeed.x = m_uaPullSpeed.y = 0.0f;
 	m_anchor.x = m_anchor.y = 0;
 	m_currentPos.x = m_currentPos.y = 0;
 	m_originalAnchor.x = m_originalAnchor.y = 0;
 
 	OptionPreferences prefs;
 	m_screenEdgeScrollMode = prefs.getScreenEdgeScrollMode();
+	UACamera::s_on = prefs.getSmoothCamera();
 
 	DEBUG_ASSERTCRASH(!TheLookAtTranslator, ("Already have a LookAtTranslator - why do you need two?"));
 	TheLookAtTranslator = this;
@@ -217,6 +356,118 @@ void LookAtTranslator::setCurrentPos( const ICoord2D& pos )
 void LookAtTranslator::setScreenEdgeScrollMode(ScreenEdgeScrollMode mode)
 {
 	m_screenEdgeScrollMode = mode;
+}
+
+//-----------------------------------------------------------------------------
+// UA build: hold the mouse wheel and the map goes with the hand, like in Dota. A short press on the Rubizh map says "look here" to
+// the friends, elsewhere it sets the camera straight as before. On maps where the camera may turn, Alt and the wheel turn it.
+Bool LookAtTranslator::uaPull( Int gwm, const ICoord2D& mouse )
+{
+	switch (gwm)
+	{
+		case GWM_MIDDLE_DOWN: case GWM_MIDDLE_DOUBLE_CLICK:
+		{
+			if (!TheInGameUI || !TheInGameUI->getInputEnabled() || TheInGameUI->isQuitMenuVisible() || (TheShell && TheShell->isShellActive())
+				|| (!UAHud_fixedCamera() && TheKeyboard && TheKeyboard->isAlt()))
+				return FALSE;
+			GameWindow *window = TheWindowManager->getWindowUnderCursor(mouse.x, mouse.y);
+			if (window && !TheRadar->isRadarWindow(window))
+				return FALSE;
+			m_uaPull = UAPULL_PRESSED;
+			m_uaPullSpeed.x = m_uaPullSpeed.y = 0.0f;
+			m_middleButtonDownTimeMsec = timeGetTime();
+			m_originalAnchor = mouse;
+			if (window || !TheTacticalView->screenToTerrain(&mouse, &m_uaGrip))
+				m_uaGrip.z = -1.0e6f;		// on the minimap there is nothing to pull
+			return TRUE;
+		}
+		case GWM_MIDDLE_UP:
+		{
+			if (m_uaPull == UAPULL_NO)
+				return FALSE;
+			const Bool tap = m_uaPull == UAPULL_PRESSED && timeGetTime() - m_middleButtonDownTimeMsec < 250;
+			m_uaPull = UAPULL_NO;
+			if (tap && UAHud_fixedCamera())
+				UASignal_tap(mouse);
+			else if (tap)
+			{
+				TheTacticalView->userResetPivotToGround();
+				TheTacticalView->userSetAngleToDefault();
+				TheTacticalView->userSetPitchToDefault();
+				TheTacticalView->userSetZoomToDefault();
+			}
+			return TRUE;
+		}
+		default:
+			return FALSE;
+	}
+}
+
+void LookAtTranslator::uaMove( Real dx, Real dy )
+{
+	Coord3D pos = TheTacticalView->getPosition();
+	pos.x += dx;
+	pos.y += dy;
+	UACamera::s_held = TRUE;
+	TheTacticalView->userSetPosition(pos);
+	TheTacticalView->forceRedraw();		// a new place alone is not drawn over flat ground
+}
+
+// The map was let go while the hand still moved: it rolls on for a moment.
+void LookAtTranslator::uaCoast()
+{
+	if (m_uaPullSpeed.x == 0.0f && m_uaPullSpeed.y == 0.0f)
+		return;
+	const Real speed = m_uaPullSpeed.length();
+	if (!UACamera::s_on || m_isScrolling || s_goes || !TheInGameUI->getInputEnabled() || speed < 40.0f)
+	{
+		m_uaPullSpeed.x = m_uaPullSpeed.y = 0.0f;
+		return;
+	}
+	if (speed > UACamera::COAST_MOST)
+	{
+		m_uaPullSpeed.x *= UACamera::COAST_MOST / speed;
+		m_uaPullSpeed.y *= UACamera::COAST_MOST / speed;
+	}
+	const Real dt = UACamera::frameTime();
+	const Real dx = UACamera::glide(m_uaPullSpeed.x, 0.0f, UACamera::COAST_TIME, dt);
+	const Real dy = UACamera::glide(m_uaPullSpeed.y, 0.0f, UACamera::COAST_TIME, dt);
+	uaMove(dx, dy);
+}
+
+void LookAtTranslator::uaPullUpdate()
+{
+	if (m_uaPull == UAPULL_NO)
+	{
+		uaCoast();
+		return;
+	}
+	const MouseIO *io = TheMouse->getMouseStatus();
+	if (!TheInGameUI->getInputEnabled() || TheInGameUI->isQuitMenuVisible() || io->middleState == MBS_Up)		// the release got lost with the window
+	{
+		m_uaPull = UAPULL_NO;
+		return;
+	}
+	if (m_uaPull == UAPULL_PRESSED)
+	{
+		if (m_uaGrip.z < -1.0e5f || (abs(io->pos.x - m_originalAnchor.x) <= 5 && abs(io->pos.y - m_originalAnchor.y) <= 5))
+			return;
+		m_uaPull = UAPULL_MOVES;
+		TheTacticalView->screenToWorldAtZ(&io->pos, &m_uaGrip, m_uaGrip.z);		// taken here, or the first pixels would be a jerk
+	}
+	stopGliding();
+	Coord3D now;
+	if (TheTacticalView->screenToWorldAtZ(&io->pos, &now, m_uaGrip.z) == PlaneClass::NO_INTERSECTION)
+		return;
+	const Real dx = m_uaGrip.x - now.x, dy = m_uaGrip.y - now.y;
+	// speed of the hand over the last moments: a hand that stood still before the release leaves nothing to roll on
+	const Real dt = UACamera::frameTime();
+	UACamera::glide(m_uaPullSpeed.x, dx / dt, 0.04f, dt);
+	UACamera::glide(m_uaPullSpeed.y, dy / dt, 0.04f, dt);
+	if (fabsf(dx) < 0.01f && fabsf(dy) < 0.01f)
+		return;
+	m_lastMouseMoveTimeMsec = timeGetTime();
+	uaMove(dx, dy);
 }
 
 //-----------------------------------------------------------------------------
@@ -400,7 +651,7 @@ GameMessageDisposition LookAtTranslator::translateGameMessage(const GameMessage 
 				break;
 			}
 
-			if (canScrollAtScreenEdge())
+			if (canScrollAtScreenEdge() && m_uaPull != UAPULL_MOVES)
 			{
 				if (m_isScrolling)
 				{
@@ -483,7 +734,29 @@ GameMessageDisposition LookAtTranslator::translateGameMessage(const GameMessage 
 				? TheGlobalData->m_wheelZoomStepCount : (Int)View::WheelZoomStepCount;
 			const Real zoomStep = (zoomRange > 0.0f ? zoomRange / (Real)wheelSteps : View::ZoomHeightPerSecond)
 				* TheGlobalData->m_mouseScrollFactor;
-			const Real zoom = -spin * zoomStep;
+			Real zoom = -spin * zoomStep;
+			if (UACamera::s_on && zoomRange > 0.0f && TheTacticalView->getMinHeightAboveGround() > 1.0f)
+			{
+				// UA build: every notch is the same share of the height, or the last ones above the ground would leap
+				if (s_leans)
+					UACamera_stopGo();
+				const Real height = TheTacticalView->getHeightAboveGround();
+				const Real usual = TheTacticalView->getUsualHeightAboveGround();
+				const Real notch = logf(TheTacticalView->getMinHeightAboveGround() / usual)
+					/ (Real)(wheelSteps + UACamera::WHEEL_STEPS_MORE);
+				zoom = height * (expf(notch * spin * TheGlobalData->m_mouseScrollFactor) - 1.0f);
+				// the wheel does not run past the standard height: it stops there once, the next notch goes on
+				if ((height - usual) * (height + zoom - usual) < 0.0f && fabs(height - usual) > 1.0f)
+					zoom = usual - height;
+
+				Coord3D at;
+				const Coord3D &pos = TheTacticalView->getPosition();
+				UACamera::s_zoomAt = UACamera::ZOOM_TO_POINTER && m_uaPull == UAPULL_NO
+					&& TheTacticalView->screenToWorldAtZ(&m_currentPos, &at, pos.z) != PlaneClass::NO_INTERSECTION
+					&& sqr(at.x - pos.x) + sqr(at.y - pos.y) < sqr(2000.0f);
+				UACamera::s_zoomX = at.x;
+				UACamera::s_zoomY = at.y;
+			}
 			TheTacticalView->userZoom(zoom);
 
 			break;
@@ -504,8 +777,19 @@ GameMessageDisposition LookAtTranslator::translateGameMessage(const GameMessage 
 		{
 			Coord2D offset = {0, 0};
 
+			// UA build: nothing glides on when the camera was taken from the player
+			if (!TheInGameUI->getInputEnabled() || TheInGameUI->isCameraTrackingDrawable() || (TheShell && TheShell->isShellActive()))
+				stopGliding();
+
+			UACamera::s_held = FALSE;
+			UACamera::s_still = isAiming() || TheGameLogic->isGamePaused();
+			uaPullUpdate();
+			goOn(m_isScrolling || m_uaPull == UAPULL_MOVES || !TheInGameUI->getInputEnabled() || TheInGameUI->isCameraTrackingDrawable());
+			UAUnits_ride((s_goes && !s_leans) || m_isScrolling || m_uaPull == UAPULL_MOVES || TheInGameUI->isCameraTrackingDrawable() || (TheShell && TheShell->isShellActive()));
+
 			if (m_isScrolling && !TheInGameUI->isScrolling())
 			{
+				stopGliding();
 				// If we've been forced to stop scrolling (script action?)
 				TheInGameUI->setScrollAmount(offset);
 				TheTacticalView->scrollBy(&offset);
@@ -515,7 +799,8 @@ GameMessageDisposition LookAtTranslator::translateGameMessage(const GameMessage 
 			{
 				// Scroll the view
 				// TheSuperHackers @bugfix Mauller 07/06/2025 The camera scrolling is now decoupled from the render update.
-				const Real fpsRatio = TheFramePacer->getBaseOverUpdateFpsRatio();
+				// UA build: the smooth camera wants the speed in 1/30 s here, scrollSmoothly() turns it into the way of this frame.
+				const Real fpsRatio = UACamera::s_on ? 1.0f : TheFramePacer->getBaseOverUpdateFpsRatio();
 
 				switch (m_scrollType)
 				{
@@ -594,7 +879,39 @@ GameMessageDisposition LookAtTranslator::translateGameMessage(const GameMessage 
 				}
 
 				TheInGameUI->setScrollAmount(offset);
-				TheTacticalView->userScrollBy( &offset );
+
+				if (UACamera::s_on)
+				{
+					const Bool isDrag = m_scrollType == SCROLL_RMB || m_scrollType == SCROLL_COMMAND_LMB;
+					if (!isDrag && offset.x != 0.0f && offset.y != 0.0f)
+					{
+						// two keys at once must not be faster than one
+						offset.x *= 0.70710678f;
+						offset.y *= 0.70710678f;
+					}
+					// close to the ground the same speed would look several times faster, from far above slower
+					const Real usual = TheTacticalView->getUsualHeightAboveGround();
+					if (usual > 0.0f)
+					{
+						const Real share = std::clamp(TheTacticalView->getHeightAboveGround() / usual, 0.0f, 2.0f);
+						const Real slower = UACamera::SLOWEST_SCROLL + (1.0f - UACamera::SLOWEST_SCROLL) * share;
+						offset.x *= slower;
+						offset.y *= slower;
+					}
+					m_scrollStopTime = isDrag ? UACamera::SCROLL_DRAG : UACamera::SCROLL_STOP;
+					const Bool slowsDown = offset.lengthSqr() < m_scrollSpeed.lengthSqr();
+					scrollSmoothly( offset, isDrag || slowsDown ? m_scrollStopTime : m_scrollType == SCROLL_SCREENEDGE ? UACamera::SCROLL_START_EDGE : UACamera::SCROLL_START );
+				}
+				else
+				{
+					TheTacticalView->userScrollBy( &offset );
+				}
+			}
+			else if (m_scrollSpeed.x != 0.0f || m_scrollSpeed.y != 0.0f)
+			{
+				// UA build: the key is up, the camera rolls out
+				TheInGameUI->setScrollAmount(offset);
+				scrollSmoothly( offset, m_scrollStopTime );
 			}
 			else
 			{
@@ -759,6 +1076,9 @@ GameMessageDisposition LookAtTranslator::translateGameMessage(const GameMessage 
 			Int slot = t - GameMessage::MSG_META_VIEW_VIEW1 + 1;
 			if ( slot > 0 && slot <= MAX_VIEW_LOCS )
 			{
+				stopGliding();
+				UACamera_stopGo();
+				UACamera::s_zoomAt = FALSE;
 				TheTacticalView->userSetLocation( &m_viewLocation[slot-1] );
 			}
 			disp = DESTROY_MESSAGE;
@@ -835,8 +1155,35 @@ GameMessageDisposition LookAtTranslator::translateGameMessage(const GameMessage 
 
 }
 
+//-----------------------------------------------------------------------------
+// UA build: target is the wanted scroll amount per 1/30 s, time says how fast the camera takes that speed.
+void LookAtTranslator::scrollSmoothly( const Coord2D &target, Real time )
+{
+	constexpr const Real STANDS = 0.5f;		// full speed of the keys is about 100
+
+	const Real dt = UACamera::frameTime();
+	Coord2D way;
+	way.x = UACamera::glide(m_scrollSpeed.x, target.x * BaseFps, time, dt);
+	way.y = UACamera::glide(m_scrollSpeed.y, target.y * BaseFps, time, dt);
+
+	if (target.x == 0.0f && target.y == 0.0f && m_scrollSpeed.length() < STANDS * BaseFps)
+		stopGliding();
+
+	if (!TheTacticalView->userScrollBy( &way ))
+		stopGliding();
+}
+
+//-----------------------------------------------------------------------------
+void LookAtTranslator::stopGliding()
+{
+	m_scrollSpeed.x = m_scrollSpeed.y = 0.0f;
+}
+
 void LookAtTranslator::resetModes()
 {
+	stopGliding();
+	m_uaPullSpeed.x = m_uaPullSpeed.y = 0.0f;
+	UACamera_stopGo();
 	m_isScrolling = FALSE;
 	m_isRotating = FALSE;
 	m_isPitching = FALSE;

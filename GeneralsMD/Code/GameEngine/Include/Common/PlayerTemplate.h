@@ -44,6 +44,7 @@
 
 #pragma once
 
+#include "GameClient/UALabelText.h"
 #include "Common/SubsystemInterface.h"
 #include "Common/GameMemory.h"
 #include "Common/Debug.h"
@@ -149,7 +150,7 @@ protected:
 private:
 
 	NameKeyType			m_nameKey;
-	UnicodeString		m_displayName;
+	UALabelText			m_displayName;
 	AsciiString			m_side, m_baseSide;
 	Handicap				m_handicap;						///< initial baseline for Player capabilities
 	Money						m_money;							///< starting credits, if any

@@ -74,6 +74,10 @@ struct CombinerUniforms
     uint4  border_enable_mask;
 };
 
+// UA build: true in the copy of a shader for draws without alpha test. A shader that may throw points away stops the card from
+// leaving out what lies behind other things, even when the test is off: then every hidden surface is painted too.
+constant bool kSolid [[function_constant(20)]];
+
 static float2 resolve_stage_uv(float4 uv, uint texFlags)
 {
     if ((texFlags & 0x100u) != 0u)
@@ -121,7 +125,7 @@ static float4 finalize_pixel_output(
     texture2d<float> gammaLut,
     sampler gammaSamp)
 {
-    if (u_ps.alpha_params.z != 0u)
+    if (!kSolid && u_ps.alpha_params.z != 0u)
     {
         float alpha_ref = as_type<float>(u_ps.alpha_params.x);
         if (!alpha_compare(color.a, alpha_ref, u_ps.alpha_params.y))
@@ -911,6 +915,17 @@ MetalVertexUniformBlock packMetalVertexUniformBlock(
 	float fbHeight)
 {
 	MetalVertexUniformBlock dst;
+	writeMetalVertexUniformBlock(dst, src, fvfFlags, fbWidth, fbHeight);
+	return dst;
+}
+
+void writeMetalVertexUniformBlock(
+	MetalVertexUniformBlock &dst,
+	const RHI::GfxVertexUniforms &src,
+	uint32_t fvfFlags,
+	float fbWidth,
+	float fbHeight)
+{
 	std::memcpy(dst.world, src.world, sizeof(dst.world));
 	std::memcpy(dst.view, src.view, sizeof(dst.view));
 	std::memcpy(dst.projection, src.projection, sizeof(dst.projection));
@@ -966,6 +981,10 @@ MetalVertexUniformBlock packMetalVertexUniformBlock(
 		MetalLightBlock &lightDst = dst.lights[i];
 		lightDst.meta[0] = lightSrc.type;
 		lightDst.meta[1] = lightSrc.enabled;
+		if (!lightSrc.enabled)
+		{
+			continue;	// the shader reads no further
+		}
 		std::memcpy(lightDst.position, lightSrc.position, sizeof(lightDst.position));
 		std::memcpy(lightDst.direction, lightSrc.direction, sizeof(lightDst.direction));
 		std::memcpy(lightDst.diffuse, lightSrc.diffuse, sizeof(lightDst.diffuse));
@@ -980,8 +999,6 @@ MetalVertexUniformBlock packMetalVertexUniformBlock(
 		lightDst.spotAngles[2] = lightSrc.falloff;
 		lightDst.spotAngles[3] = 0.0f;
 	}
-
-	return dst;
 }
 
 MetalCombinerUniformBlock packMetalCombinerUniformBlock(const RHI::GfxDrawBindings &bindings, bool gammaEnable)

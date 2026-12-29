@@ -67,6 +67,7 @@
 #include "Win32Device/Common/Win32GameEngine.h"
 #endif
 #include "Win32Device/Common/GXD3DWin32.h"
+#include "UASplashPicture.h"
 #include "Common/OptionPreferences.h"
 #include "GraphicsDriver/GraphicsDriver.h"
 #include "Common/version.h"
@@ -77,6 +78,15 @@
 #ifdef RTS_ENABLE_CRASHDUMP
 #include "MiniDumper/MiniDumper.h"
 #endif
+#include "UACrash.h"
+
+// UA build: laptops with two graphics cards ask the program which one it wants. Without these two words the first player on Windows
+// played on the small card inside the processor (28 Dec 2026)
+extern "C"
+{
+	__declspec(dllexport) DWORD NvOptimusEnablement = 1;
+	__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+}
 
 
 // GLOBALS ////////////////////////////////////////////////////////////////////
@@ -624,7 +634,7 @@ LRESULT CALLBACK WndProc( HWND hWnd, UINT message,
 #if 0
 					::SetTextColor(dc, RGB(255,255,255));
 					::SetBkColor(dc, RGB(0,0,0));
-					::TextOut(dc, 30, 30, "Loading Command & Conquer Generals...", 37);
+					::TextOut(dc, 30, 30, "Loading RUBIZH...", 17);
 #endif
 					if (gLoadScreenBitmap!=nullptr) {
 						Int savContext = ::SaveDC(dc);
@@ -743,7 +753,7 @@ static Bool initializeAppWindows( HINSTANCE hInstance, Int nCmdShow, Bool runWin
 	gInitializing = true;
 
   HWND hWnd = CreateWindow( TEXT("Game Window"),
-                            TEXT("Command and Conquer Generals"),
+                            TEXT("RUBIZH"),
                             windowStyle,
 														(GetSystemMetrics( SM_CXSCREEN ) / 2) - (startWidth / 2), // original position X
 														(GetSystemMetrics( SM_CYSCREEN ) / 2) - (startHeight / 2),// original position Y
@@ -792,13 +802,13 @@ static CriticalSection critSec1, critSec2, critSec3, critSec4;
 //=============================================================================
 static LONG WINAPI UnHandledExceptionFilter( struct _EXCEPTION_POINTERS* e_info )
 {
+	UACrash_print( e_info );
 	DumpExceptionInfo( e_info->ExceptionRecord->ExceptionCode, e_info );
 #ifdef RTS_ENABLE_CRASHDUMP
 	if (TheMiniDumper && TheMiniDumper->IsInitialized())
 	{
 		// Create both minimal and full memory dumps
 		TheMiniDumper->TriggerMiniDumpForException(e_info, DumpType_Minimal);
-		TheMiniDumper->TriggerMiniDumpForException(e_info, DumpType_Full);
 	}
 
 	MiniDumper::shutdownMiniDumper();
@@ -896,7 +906,7 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 			GeneralsX::Graphics::preInitGraphicsDriver();
 		}
 #ifdef SAGE_USE_SDL3
-		if(!TheGlobalData->m_headless && gxwin32::initializeSDL3Window(hInstance, "Command and Conquer Generals Zero Hour", IDI_ApplicationIcon, TheSDL3Window, ApplicationHWnd, GeneralsX::Graphics::getActiveGraphicsWindowFlags()) == false)
+		if(!TheGlobalData->m_headless && gxwin32::initializeSDL3Window(hInstance, "RUBIZH", IDI_ApplicationIcon, TheSDL3Window, ApplicationHWnd, GeneralsX::Graphics::getActiveGraphicsWindowFlags()) == false)
 		{
 			return exitcode;
 		}
@@ -954,24 +964,7 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 		if (!TheGlobalData->m_headless)
 		{
 #ifdef SAGE_USE_SDL3
-#if defined(RTS_DEBUG) || defined(RTS_PROFILE_LEGACY)
-			// GeneralsX @bugfix fbraz 27/11/2026 Preserve localized debug/profile splash lookup before falling back to root Install_Final.bmp.
-			char splashPath[_MAX_PATH];
-			const char *splashFileName = "Install_Final.bmp";
-			snprintf(splashPath, sizeof(splashPath), "Data/%s/%s", GetRegistryLanguage().str(), splashFileName);
-			FILE *splashFile = fopen(splashPath, "rb");
-			if (splashFile)
-			{
-				fclose(splashFile);
-				gx::SDL3SplashScreen::show("Command and Conquer Generals Zero Hour", splashPath);
-			}
-			else
-			{
-				gx::SDL3SplashScreen::show("Command and Conquer Generals Zero Hour", splashFileName);
-			}
-#else
-			gx::SDL3SplashScreen::show("Command and Conquer Generals Zero Hour");
-#endif
+			gx::SDL3SplashScreen::showPng("RUBIZH", UA_SPLASH_PNG, sizeof(UA_SPLASH_PNG));
 #endif
 		}
 

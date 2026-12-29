@@ -75,9 +75,10 @@ protected:
 	// data is bgrabgrabgra to be compatible with windows blt. jba.
 	// Also, first byte is lower left pixel, not upper left pixel.
 	// so 0,0 is lower left, not upper left.
-	UnsignedByte m_tileData[DATA_LEN_BYTES];
+	// UA build: the two largest pictures lie apart, so that they can go when the ground is painted (dropLarge)
+	UnsignedByte *m_tileData;
 	/// Mipped down copies of the tile data. 8-level chain: 128/64/32/16/8/4/2/1.
-	UnsignedByte m_tileDataMip128[TILE_PIXEL_EXTENT_MIP1*TILE_PIXEL_EXTENT_MIP1*TILE_BYTES_PER_PIXEL];
+	UnsignedByte *m_tileDataMip128;
 	UnsignedByte m_tileDataMip64[TILE_PIXEL_EXTENT_MIP2*TILE_PIXEL_EXTENT_MIP2*TILE_BYTES_PER_PIXEL];
 	UnsignedByte m_tileDataMip32[TILE_PIXEL_EXTENT_MIP3*TILE_PIXEL_EXTENT_MIP3*TILE_BYTES_PER_PIXEL];
 	UnsignedByte m_tileDataMip16[TILE_PIXEL_EXTENT_MIP4*TILE_PIXEL_EXTENT_MIP4*TILE_BYTES_PER_PIXEL];
@@ -99,12 +100,17 @@ protected:
 
 public:
 	TileData();
+	virtual ~TileData() override;
 
 public:
 	UnsignedByte *getDataPtr() {return(m_tileData);};
 	static Int dataLen() {return(DATA_LEN_BYTES);};
 
 	void updateMips();
+
+	/// UA build: a map had 130 MB of these pictures, only to paint one large texture from them. What stays (64 and less) is enough for the
+	/// colours of the radar, the grass and the ground from far above; hasRGBDataForWidth tells what is still there.
+	void dropLarge();
 
 	Bool hasRGBDataForWidth(Int width);
 	UnsignedByte *getRGBDataForWidth(Int width);

@@ -58,6 +58,7 @@ public:
 	virtual UpdateSleepTime update() override;
 
 	void doTempWeaponBonus( WeaponBonusConditionType status, UnsignedInt duration );
+	UnsignedInt uaEnds() const { return m_frameToRemove; }		///< UA build: frame, 0 = no bonus now
 
 protected:
 	WeaponBonusConditionType m_currentBonus;

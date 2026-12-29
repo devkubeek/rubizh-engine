@@ -42,6 +42,12 @@
 
 #include "Common/BuildAssistant.h"
 #include "Common/FramePacer.h"
+#include "GameClient/UABars.h"
+#include "GameClient/UAHits.h"
+#include "GameClient/UAMoney.h"
+#include "GameClient/UACamera.h"
+#include "GameClient/UASettings.h"
+#include "GameClient/UAHud.h"
 #include "GameClient/VisualTiming.h"
 #include "Common/GameUtility.h"
 #include "Common/GlobalData.h"
@@ -231,6 +237,9 @@ W3DView::W3DView()
 
 	m_cameraAreaConstraints.zero();
 	m_recalcCamera = false;
+	m_standardHeight = FALSE;
+	m_springZoom = m_springZoomSpeed = 0.0f;
+	m_springGround = m_springGroundSpeed = 0.0f;
 
 }
 
@@ -369,16 +378,40 @@ void W3DView::setOrigin( Int x, Int y)
 /** @todo This is inefficient. We should construct the matrix directly using vectors. */
 //-------------------------------------------------------------------------------------------------
 #define MIN_CAPPED_ZOOM (0.5f) //WST 10.19.2002. JSC integrated 5/20/03.
+// UA build: the camera of the finale stands where it is told to, near the ground, and may look up
+static Bool s_uaFilms = FALSE;
+static Vector3 s_uaEye, s_uaAt;
+
+void W3DView_uaNow( Vector3 *eye, Vector3 *at )
+{
+	*eye = s_uaEye;
+	*at = s_uaAt;
+}
+
+void W3DView_uaFilm( Bool on, const Vector3& eye, const Vector3& at )
+{
+	s_uaFilms = on;
+	s_uaEye = eye;
+	s_uaAt = at;
+}
+
 void W3DView::buildCameraPosition( Vector3& sourcePos, Vector3& targetPos )
 {
+	if (s_uaFilms)
+	{
+		sourcePos = s_uaEye + Vector3(m_shakeOffset.x, m_shakeOffset.y, 0.0f);
+		targetPos = s_uaAt + Vector3(m_shakeOffset.x, m_shakeOffset.y, 0.0f);
+		return;
+	}
+	struct Now { const Vector3 &eye, &at; ~Now() { s_uaEye = eye; s_uaAt = at; } } now = { sourcePos, targetPos };	// where the finale begins
 	const Real zoom = getZoom();
 	const Real angle = getAngle();
 	const Real pitch = getPitch();
 	Coord3D pos = getPosition();
 
 	// add in the camera shake, if any
-	pos.x += m_shakeOffset.x;
-	pos.y += m_shakeOffset.y;
+	pos.x += m_shakeOffset.x + m_uaBreath.x;
+	pos.y += m_shakeOffset.y + m_uaBreath.y;
 
 	// TheSuperHackers @info The default pitch affects the look-at distance to the target.
 	// This is strange math which would need special attention when changed.
@@ -419,7 +452,7 @@ void W3DView::buildCameraPosition( Vector3& sourcePos, Vector3& targetPos )
 	angleTransform.mulVector3(sourcePos);
 #endif
 
-	sourcePos *= heightScale;
+	sourcePos *= heightScale * (1.0f - m_uaNearer);
 
 	// set look at position
 	targetPos.X = pos.x;
@@ -540,6 +573,39 @@ Bool W3DView::zoomCameraToDesiredHeight()
 {
 	const Real desiredZoom = getDesiredZoom(m_pos.x, m_pos.y);
 	const Real adjustZoom = desiredZoom - m_zoom;
+
+	// UA build: a spring instead of a step, see UACamera.h
+	if (UACamera::s_on && m_isUserControlled)
+	{
+		// somebody else has set the zoom: stand still first
+		if (m_zoom != m_springZoom)
+			m_springZoomSpeed = 0.0f;
+
+		const Bool moves = fabs(adjustZoom) >= 0.0001f || fabs(m_springZoomSpeed) >= 0.001f;
+		if (moves)
+		{
+			const Real before = m_zoom * getCameraOffsetZ() - m_pos.z;
+			m_zoom = UACamera::spring(m_zoom, desiredZoom, m_springZoomSpeed, UACamera::ZOOM_TIME, UACamera::frameTime());
+			const Real after = m_zoom * getCameraOffsetZ() - m_pos.z;
+			if (UACamera::s_zoomAt && before > 1.0f)
+			{
+				// the camera comes nearer to its pivot by this share, so the pivot goes as much of its way to the place under the mouse
+				const Real part = 1.0f - after / before;
+				Coord2D pos = getPosition2D();
+				pos.x += (UACamera::s_zoomX - pos.x) * part;
+				pos.y += (UACamera::s_zoomY - pos.y) * part;
+				setPosition2D(pos);
+			}
+		}
+		else
+		{
+			m_springZoomSpeed = 0.0f;
+			UACamera::s_zoomAt = FALSE;
+		}
+		m_springZoom = m_zoom;
+		return moves;
+	}
+
 	if (fabs(adjustZoom) >= 0.001f)
 	{
 		const Real fpsRatio = TheFramePacer->getBaseOverUpdateFpsRatio();
@@ -557,12 +623,32 @@ Bool W3DView::movePivotToGround()
 {
 	const Real groundLevel = m_pos.z;
 	const Real groundLevelDiff = m_terrainHeightAtPivot - groundLevel;
-	if (fabs(groundLevelDiff) > 0.1f)
+
+	// UA build: the same spring for the ground under the camera, softer while the player scrolls over hills
+	const Bool smooth = UACamera::s_on && m_isUserControlled;
+	if (smooth && groundLevel != m_springGround)
+		m_springGroundSpeed = 0.0f;
+	m_springGround = groundLevel;
+
+	if (fabs(groundLevelDiff) > (smooth ? 0.02f : 0.1f) || (smooth && fabs(m_springGroundSpeed) > 0.1f))
 	{
-		const Real fpsRatio = TheFramePacer->getBaseOverUpdateFpsRatio();
-		const Real adjustFactor = std::min(TheGlobalData->m_cameraAdjustSpeed * fpsRatio, 1.0f);
-		// Adjust the ground level. This will change the world height of the camera.
-		m_pos.z += groundLevelDiff * adjustFactor;
+		// The place where the view meets the new ground level, as a share of the way to the terrain height.
+		Real targetLevel = m_terrainHeightAtPivot;
+		Real adjustFactor = 1.0f;
+		if (smooth)
+		{
+			const Bool isScrolling = m_scrollAmount.lengthSqr() > FLT_EPSILON;
+			m_pos.z = UACamera::spring(groundLevel, m_terrainHeightAtPivot, m_springGroundSpeed,
+				isScrolling ? UACamera::GROUND_TIME_MOVING : UACamera::GROUND_TIME, UACamera::frameTime());
+			m_springGround = targetLevel = m_pos.z;
+		}
+		else
+		{
+			const Real fpsRatio = TheFramePacer->getBaseOverUpdateFpsRatio();
+			adjustFactor = std::min(TheGlobalData->m_cameraAdjustSpeed * fpsRatio, 1.0f);
+			// Adjust the ground level. This will change the world height of the camera.
+			m_pos.z += groundLevelDiff * adjustFactor;
+		}
 
 		// Reposition the camera relative to its pitch.
 		// This effectively zooms the camera in the view direction together with the ground level change.
@@ -577,8 +663,8 @@ Bool W3DView::movePivotToGround()
 			Vector2 terrainHeightCenter;
 			groundLevelCenter.X = Vector3::Find_X_At_Z(groundLevel, sourcePos, targetPos);
 			groundLevelCenter.Y = Vector3::Find_Y_At_Z(groundLevel, sourcePos, targetPos);
-			terrainHeightCenter.X = Vector3::Find_X_At_Z(m_terrainHeightAtPivot, sourcePos, targetPos);
-			terrainHeightCenter.Y = Vector3::Find_Y_At_Z(m_terrainHeightAtPivot, sourcePos, targetPos);
+			terrainHeightCenter.X = Vector3::Find_X_At_Z(targetLevel, sourcePos, targetPos);
+			terrainHeightCenter.Y = Vector3::Find_Y_At_Z(targetLevel, sourcePos, targetPos);
 			Vector2 posDiff = terrainHeightCenter - groundLevelCenter;
 
 			// Adjust the strength of the repositioning for low camera pitch, because
@@ -722,6 +808,24 @@ void W3DView::clipCameraIntoAreaConstraints()
 	Coord2D pos = getPosition2D();
 	pos.x = clamp(m_cameraAreaConstraints.lo.x + eps, pos.x, m_cameraAreaConstraints.hi.x - eps);
 	pos.y = clamp(m_cameraAreaConstraints.lo.y + eps, pos.y, m_cameraAreaConstraints.hi.y - eps);
+
+	// UA build: when the zoom or the ground has moved the border a little, the camera is pushed back softly.
+	// Scrolling against the border and far jumps still stop hard.
+	if (UACamera::s_on && m_isUserControlled && !UACamera::s_held && m_scrollAmount.lengthSqr() <= FLT_EPSILON)
+	{
+		constexpr const Real SOFT_DISTANCE = 60.0f;
+		const Coord2D from = getPosition2D();
+		Coord2D way;
+		way.x = pos.x - from.x;
+		way.y = pos.y - from.y;
+		const Real length = way.length();
+		if (length > 0.5f && length < SOFT_DISTANCE)
+		{
+			const Real part = 1.0f - expf(-UACamera::frameTime() / UACamera::EDGE_TIME);
+			pos.x = from.x + way.x * part;
+			pos.y = from.y + way.y * part;
+		}
+	}
 	setPosition2D(pos);
 }
 
@@ -805,16 +909,23 @@ Real W3DView::getDesiredHeight(Real x, Real y) const
 
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
-Real W3DView::getMaxHeight(Real x, Real y) const
+Real W3DView::getUsualHeight(Real x, Real y) const
 {
 #if PRESERVE_RETAIL_SCRIPTED_CAMERA
 	if (!m_isUserControlled)
 	{
-		return getHeightAroundPos(x, y) + m_maxHeightAboveGround;
+		return getHeightAroundPos(x, y) + getUsualHeightAboveGround();
 	}
 #endif
 
-	return m_pos.z + m_maxHeightAboveGround;
+	return m_pos.z + getUsualHeightAboveGround();
+}
+
+//-------------------------------------------------------------------------------------------------
+//-------------------------------------------------------------------------------------------------
+Real W3DView::getUsualHeightAboveGround() const
+{
+	return m_standardHeight ? min(UACamera::STANDARD_HEIGHT, m_maxHeightAboveGround) : m_maxHeightAboveGround;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -826,9 +937,9 @@ Real W3DView::getDesiredZoom(Real x, Real y) const
 
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
-Real W3DView::getMaxZoom(Real x, Real y) const
+Real W3DView::getUsualZoom(Real x, Real y) const
 {
-	return getMaxHeight(x, y) / getCameraOffsetZ();
+	return getUsualHeight(x, y) / getCameraOffsetZ();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -871,6 +982,10 @@ void W3DView::updateCameraTransform()
 // TheSuperHackers @tweak The far clip plane is now generally aligned with the actual terrain
 // draw size. This is most useful for low camera angles.
 //-------------------------------------------------------------------------------------------------
+/// UA build, self-test only: the map from straight above, north up, for the picture of the small map (tools/radar/satellite.py).
+/// Middle of the picture, how much of the world its height shows (0 = off), height of the camera
+Real g_uaAbove[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+
 void W3DView::updateCameraClipPlanes(const Matrix3D &transform)
 {
 	Real farZ;
@@ -936,8 +1051,19 @@ void W3DView::updateCameraClipPlanes(const Matrix3D &transform)
 
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
-void W3DView::setCameraTransform(const Matrix3D &transform)
+void W3DView::setCameraTransform(const Matrix3D &wanted)
 {
+	Matrix3D transform = wanted;
+	if (g_uaAbove[2] > 0.0f)
+	{
+		m_pos.x = g_uaAbove[0];
+		m_pos.y = g_uaAbove[1];
+		const Real half = 0.5f * g_uaAbove[2] / g_uaAbove[3];
+		m_3DCamera->Set_View_Plane(Vector2(-half * getWidth() / getHeight(), -half), Vector2(half * getWidth() / getHeight(), half));
+		// right = east, up = north, the camera looks along its own -z
+		transform.Make_Identity();
+		transform.Set_Translation(Vector3(g_uaAbove[0], g_uaAbove[1], g_uaAbove[3]));
+	}
 	m_lastScreenToTerrainValid = false;
 
 #if defined(RTS_DEBUG)
@@ -1632,8 +1758,10 @@ void W3DView::update()
 					}
 					else
 					{
-						curpos.x += dx*followFactor;
-						curpos.y += dy*followFactor;
+						// UA build: the thing moves 30 times a second, the camera glides behind it in every picture
+						const Real part = UAHud_fixedCamera() ? 1.0f - expf(-UACamera::frameTime() / 0.18f) : followFactor;
+						curpos.x += dx*part;
+						curpos.y += dy*part;
 					}
 				}
 				if (!(TheScriptEngine->isTimeFrozenDebug() || TheScriptEngine->isTimeFrozenScript()) && !TheGameLogic->isGamePaused()) {
@@ -1641,7 +1769,7 @@ void W3DView::update()
 				}
 				setPosition(curpos);
 
-				if (m_lockType == LOCK_FOLLOW)
+				if (m_lockType == LOCK_FOLLOW && !UAHud_fixedCamera())		// UA build: north stays up
 				{
 					// camera follow objects if they are flying
 					if (cameraLockObj->isUsingAirborneLocomotor() && cameraLockObj->isAboveTerrainOrWater())
@@ -1667,7 +1795,8 @@ void W3DView::update()
 				if (m_snapImmediate)
 					m_snapImmediate = FALSE;
 
-				m_pos.z = objpos.z;
+				if (!UAHud_fixedCamera())
+					m_pos.z = objpos.z;
 				didScriptedMovement = true;
 				m_recalcCamera = true;
 			}
@@ -1721,6 +1850,13 @@ void W3DView::update()
 	// is scrolling, to make the scrolling along the map border a pleasant experience. This behavior
 	// ensures that the view can reach and see all areas of the map, and especially the bottom map border.
 
+	// UA build: the map says who plays on which side only after the match has begun, so the height is set here
+	if (m_standardHeight != UAHud_fixedCamera())
+	{
+		setCameraHeightAboveGroundLimitsToDefault();
+		setZoomToMax();
+	}
+
 	m_terrainHeightAtPivot = getHeightAroundPos(m_pos.x, m_pos.y);
 	m_currentHeightAboveGround = getCameraOffsetZ() * m_zoom - m_terrainHeightAtPivot;
 
@@ -1739,7 +1875,9 @@ void W3DView::update()
 		const Bool isWithinHeightConstraints = isWithinCameraHeightConstraints();
 
 		// if scrolling, only adjust if we're too close or too far
-		const Bool adjustZoomWhenScrolling = isScrolling && (!isScrollingTooFast || !isWithinHeightConstraints);
+		// UA build: the stock camera kept its height while scrolling fast and caught up with a nod after the stop.
+		// The smooth one follows the ground all the time.
+		const Bool adjustZoomWhenScrolling = isScrolling && (!isScrollingTooFast || !isWithinHeightConstraints || (UACamera::s_on && m_isUserControlled));
 
 		// if not scrolling, settle toward desired height above ground
 		const Bool adjustZoomWhenNotScrolling = !isScrolling && !didScriptedMovement;
@@ -1797,11 +1935,25 @@ void W3DView::update()
 		updateCameraAreaConstraints();
 	}
 
+	// UA build: the breath of the camera, only in the picture: its place, the height and the limits of the map know nothing of it
+	const Bool breathes = UASettings_breath() > 0 && UACamera::s_on && m_isUserControlled && UAHud_fixedCamera() && !didScriptedMovement;
+	if (breathes || m_uaNearer != 0.0f || m_uaBreath.x != 0.0f || m_uaBreath.y != 0.0f)
+	{
+		m_uaBreath.x = m_uaBreath.y = m_uaNearer = 0.0f;
+		if (breathes)
+			UACamera::breathe(UASettings_breath() / 100.0f, m_heightAboveGround, m_uaBreath.x, m_uaBreath.y, m_uaNearer);
+		m_recalcCamera = true;
+	}
+
 	// (gth) C&C3 if m_isCameraSlaved then force the camera to update each frame
 	if (m_recalcCamera || m_isCameraSlaved)
 	{
 		updateCameraTransform();
 		m_recalcCamera = false;
+	}
+	else if (TheTerrainRenderObject && TheTerrainRenderObject->uaPreparingLight())
+	{
+		updateTerrain();	// UA build: or a player who does not move the camera would see the evening come in jumps
 	}
 
 #ifdef DO_SEISMIC_SIMULATIONS
@@ -2203,6 +2355,11 @@ void W3DView::draw()
 	TheDisplay->beginBatch();
 	TheGameClient->iterateDrawablesInRegion( &axisAlignedRegion, drawablePostDraw, this );
 	TheDisplay->endBatch();
+#if RTS_ZEROHOUR
+	UAEarn_draw();	// UA build: money and experience earned, under the health bars
+	UABars_draw();	// UA build: health and numbers above troops
+	UAHits_draw();	// UA build: what the chosen ones lose and get back
+#endif
 
 	TheGameClient->flushTextBearingDrawables();
 
@@ -2387,6 +2544,15 @@ void W3DView::setCameraHeightAboveGroundLimitsToDefault(Real heightScale)
 	m_maxHeightAboveGround = TheGlobalData->m_maxCameraHeight * aspectRatioScale * heightScale;
 	m_minHeightAboveGround = TheGlobalData->m_minCameraHeight * aspectRatioScale;
 
+	// UA build: the same for every player on the Rubizh map
+	m_standardHeight = UAHud_fixedCamera();
+	if (m_standardHeight)
+	{
+		fprintf(stderr, "[UACAMERA] height %.0f, was %.0f, up to %.0f\n", UACamera::STANDARD_HEIGHT, m_maxHeightAboveGround, UACamera::FARTHEST_HEIGHT);
+		m_maxHeightAboveGround = UACamera::FARTHEST_HEIGHT;
+		m_minHeightAboveGround = UACamera::CLOSEST_HEIGHT;
+	}
+
 	if (m_minHeightAboveGround > m_maxHeightAboveGround)
 		m_maxHeightAboveGround = m_minHeightAboveGround;
 }
@@ -2423,7 +2589,7 @@ void W3DView::setHeightAboveGround(Real z)
 // the camera height.
 void W3DView::setZoom(Real z)
 {
-	m_heightAboveGround = m_maxHeightAboveGround * z;
+	m_heightAboveGround = getUsualHeightAboveGround() * z;
 	m_zoom = getDesiredZoom(m_pos.x, m_pos.y);
 
 	stopDoingScriptedCamera();
@@ -2434,11 +2600,26 @@ void W3DView::setZoom(Real z)
 
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
+// UA build: the zoom in a location is a share of the option MaxCameraHeight, not of the limit that setZoom() takes, so a
+// bookmark brought the camera back at another height.
+void W3DView::setLocation( const ViewLocation *location )
+{
+	View::setLocation(location);
+
+	if (m_standardHeight && location->isValid())
+	{
+		View::setHeightAboveGround(location->getZoom() * getCameraOffsetZ() - m_pos.z);
+		m_zoom = getDesiredZoom(m_pos.x, m_pos.y);
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+//-------------------------------------------------------------------------------------------------
 void W3DView::setZoomToMax()
 {
 	// default zoom has to be max, otherwise players will just zoom to max always
-	m_heightAboveGround = m_maxHeightAboveGround;
-	m_zoom = getMaxZoom(m_pos.x, m_pos.y);
+	m_heightAboveGround = getUsualHeightAboveGround();
+	m_zoom = getDesiredZoom(m_pos.x, m_pos.y);
 
 	m_cameraAreaConstraintsValid = false; // recalc it.
 	m_recalcCamera = true;
@@ -2449,6 +2630,8 @@ void W3DView::setZoomToMax()
 void W3DView::setZoomToDefault()
 {
 	// default zoom has to be max, otherwise players will just zoom to max always
+	if (m_standardHeight)
+		m_heightAboveGround = getUsualHeightAboveGround();	// UA build: a click of the wheel brings the standard height back
 	stopDoingScriptedCamera();
 	m_CameraArrivedAtWaypointOnPathFlag = false;
 	m_cameraAreaConstraintsValid = false;
@@ -3082,13 +3265,13 @@ void W3DView::cameraModFinalZoom( Real finalZoom, Real easeIn, Real easeOut )
 	if (hasScriptedState(Scripted_Rotate))
 	{
 		Real time = (m_rcInfo.numFrames + m_rcInfo.numHoldFrames - m_rcInfo.curFrame) * MSEC_PER_LOGICFRAME_REAL;
-		zoomCamera( finalZoom*getMaxZoom(m_pos.x, m_pos.y), time, time*easeIn, time*easeOut );
+		zoomCamera( finalZoom*getUsualZoom(m_pos.x, m_pos.y), time, time*easeIn, time*easeOut );
 	}
 	if (hasScriptedState(Scripted_MoveOnWaypointPath))
 	{
 		Coord3D pos = m_mcwpInfo.waypoints[m_mcwpInfo.numWaypoints];
 		Real time = m_mcwpInfo.totalTimeMilliseconds - m_mcwpInfo.elapsedTimeMilliseconds;
-		zoomCamera( finalZoom*getMaxZoom(pos.x, pos.y), time, time*easeIn, time*easeOut );
+		zoomCamera( finalZoom*getUsualZoom(pos.x, pos.y), time, time*easeIn, time*easeOut );
 	}
 }
 
@@ -3323,7 +3506,7 @@ void W3DView::resetCamera(const Coord3D *location, Int milliseconds, Real easeIn
 	// m_mcwpInfo.cameraAngle[2] = m_defaultAngle;
 	View::setAngle(m_mcwpInfo.cameraAngle[0]);
 
-	zoomCamera( getMaxZoom(location->x, location->y), milliseconds, easeIn, easeOut );
+	zoomCamera( getUsualZoom(location->x, location->y), milliseconds, easeIn, easeOut );
 
 	pitchCamera( 1.0f, milliseconds, easeIn, easeOut );
 }
@@ -3954,6 +4137,12 @@ bool W3DView::getDesiredTerrainDrawSize(ICoord2D &dimensions) const
 		return false;
 	}
 
+	if (g_uaAbove[2] > 0.0f)
+	{
+		dimensions.x = dimensions.y = 1 + 5 * VERTEX_BUFFER_TILE_LENGTH;
+		return true;
+	}
+
 	const Real cameraPitch = asin(fabs(m_3DCamera->Get_Forward_Dir().Z));
 
 	if (cameraPitch > ViewDefaultLowPitchRadians || !m_isUserControlled)
@@ -4001,6 +4190,11 @@ bool W3DView::getViewFootprintTerrainDrawSize(ICoord2D &dimensions) const
 
 	const Vector3 cameraPos = m_3DCamera->Get_Position();
 	const Real groundZ = TheTerrainRenderObject->getMinHeight();
+	// UA build: a new size makes the whole ground again, which would be a jerk in the middle of zooming out. So the ground is laid
+	// out for the highest view at once; tiles outside of the picture are not drawn, so it costs memory only.
+	Real grow = 1.0f;
+	if (m_standardHeight && cameraPos.Z - groundZ > 1.0f)
+		grow = std::max(1.0f, (m_pos.z + m_maxHeightAboveGround - groundZ) / (cameraPos.Z - groundZ));
 
 	Real minX = 0.0f;
 	Real maxX = 0.0f;
@@ -4038,8 +4232,8 @@ bool W3DView::getViewFootprintTerrainDrawSize(ICoord2D &dimensions) const
 		}
 	}
 
-	const Int cellsX = (Int)ceil((maxX - minX) / MAP_XY_FACTOR) + 2 * marginCells;
-	const Int cellsY = (Int)ceil((maxY - minY) / MAP_XY_FACTOR) + 2 * marginCells;
+	const Int cellsX = (Int)ceil((maxX - minX) * grow / MAP_XY_FACTOR) + 2 * marginCells;
+	const Int cellsY = (Int)ceil((maxY - minY) * grow / MAP_XY_FACTOR) + 2 * marginCells;
 
 	// Draw sizes are one vertex larger than a whole number of vertex buffer tiles.
 	dimensions.x = 1 + ((cellsX + VERTEX_BUFFER_TILE_LENGTH - 1) / VERTEX_BUFFER_TILE_LENGTH) * VERTEX_BUFFER_TILE_LENGTH;

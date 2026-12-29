@@ -166,6 +166,7 @@ public:
 public: // ctor/dtor.
 	Bridge(BridgeInfo &theInfo, Dict *props, AsciiString bridgeTemplateName);
 	Bridge(Object *bridgeObj);
+	Bridge(const Object *pontoon, const Coord3D& from, const Coord3D& to, Real width);	///< UA build: a level deck without towers
 	//~Bridge();
 
 protected:
@@ -174,6 +175,7 @@ protected:
 	BridgeInfo				m_bridgeInfo;
 	Region2D					m_bounds; /// 2d bounds for quick screening.
 	PathfindLayerEnum	m_layer;  ///< Pathfind layer for this bridge.
+	Bool							m_uaPontoon = FALSE;	///< UA build: the deck ends inside the bank, who drives there stays on top of the ground
 
 public:
 	// should be protected, but friendly access needed (srj)
@@ -292,6 +294,8 @@ public:
 	virtual void addBridgeToLogic(BridgeInfo *pInfo, Dict *props, AsciiString bridgeTemplateName); ///< Adds a bridge's logical info.
 	virtual void addLandmarkBridgeToLogic(Object *bridgeObj); ///< Adds a bridge's logical info.
 	virtual void deleteBridge( Bridge *bridge );	///< remove a bridge
+	void uaPontoon( Bridge *deck, Bool lies );			///< UA build: a deck joins the bridges, or rests until uaForget
+	void uaForget( Bridge *resting );
 
 	virtual void updateBridgeDamageStates(); ///< Updates bridge's damage info.
 	void clearBridgeScriptEvents();
@@ -347,6 +351,7 @@ protected:
 	Int m_activeBoundary;
 
 	Waypoint *m_waypointListHead;
+	Bridge *m_uaResting;			///< UA build: decks of pontoons that have sunk
 	Bridge *m_bridgeListHead;
 
 	Bool		m_bridgeDamageStatesChanged;

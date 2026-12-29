@@ -37,6 +37,8 @@
 #include "GameLogic/GameLogic.h"
 
 #include "GameNetwork/LANInterfaceDevice.h"
+#include "GameNetwork/UABattleFiles.h"
+#include "GameNetwork/UADirect.h"
 #include "GameNetwork/UARelay.h"
 
 static const UnsignedShort lobbyPort = 8086; ///< This is the UDP port used by all LANAPI communication
@@ -411,6 +413,8 @@ void LANAPI::update()
 		return;
 	}
 
+	UADirect_visit();	// UA build: friends of one local network are reached without the server
+
 	// Let the UDP socket breathe
 	if ((m_transport->update() == FALSE) && (LANSocketErrorDetected == FALSE)) {
 		if (m_isInLANMenu == TRUE) {
@@ -764,7 +768,7 @@ void LANAPI::RequestGameJoin( LANGameInfo *game, UnsignedInt ip /* = 0 */ )
 	fillInLANMessage( &msg );
 	msg.GameToJoin.gameIP = game->getSlot(0)->getIP();
 	msg.GameToJoin.exeCRC = TheGlobalData->m_exeCRC;
-	msg.GameToJoin.iniCRC = TheGlobalData->m_iniCRC;
+	msg.GameToJoin.iniCRC = UABattleFiles_id() ? UABattleFiles_id() : TheGlobalData->m_iniCRC;	// UA build: read by nobody else in Zero Hour
 
 	AsciiString s;
 	GetStringFromRegistry("\\ergc", "", s);

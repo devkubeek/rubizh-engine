@@ -167,7 +167,7 @@ void RefreshGameInfoWindow(GameInfo *gameInfo, UnicodeString gameName)
 				{
 					if (const GeneralsX::AI::AIStrategyDescriptor *desc = GeneralsX::AI::findAIStrategyBySlotState(slot->getState()))
 					{
-						addedRow = GadgetListBoxAddEntryText(listBoxPlayers, UnicodeString(desc->displayName), playerColor, -1, 1);
+						addedRow = GadgetListBoxAddEntryText(listBoxPlayers, UnicodeString(desc->displayName()), playerColor, -1, 1);
 					}
 					break;
 				}

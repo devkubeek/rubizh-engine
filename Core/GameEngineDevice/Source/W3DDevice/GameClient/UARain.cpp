@@ -14,7 +14,7 @@
 namespace
 {
 	enum { NEAR_DROPS = 7200, FAR_DROPS = 16200, TW = 128, TH = 64 };
-	const float NEAR_SQUARE = 1000.0f, FAR_SQUARE = 1500.0f, SKY = 210.0f, SPEED = 330.0f, SPLASH = 0.24f;	// world units, seconds; a soldier is about 10 tall
+	const float SQUARES[3] = { 1000.0f, 1500.0f, 2300.0f }, SKY = 210.0f, SPEED = 330.0f, SPLASH = 0.24f;	// world units, seconds; a soldier is about 10 tall
 	const float WIND_X = 0.13f, WIND_Y = 0.05f;									// sideways per unit of the fall
 
 	struct Drop { float speed, fallTime, turn, start, near01, bx, by, x, y, z; int pass, cx, cy; bool seen; };
@@ -105,7 +105,7 @@ void UARain_draw( const UARainLook &k, UARainPlace place )
 	for (int i = 0; i < 2 && ahead[2] < -0.05f; ++i)
 	{
 		float way = (k.eye[2] - s_ground) / -ahead[2];
-		if (way > 1500.0f) way = 1500.0f;
+		if (way > 2200.0f) way = 2200.0f;
 		mid[0] = k.eye[0] + ahead[0] * way;
 		mid[1] = k.eye[1] + ahead[1] * way;
 		float z;
@@ -113,16 +113,18 @@ void UARain_draw( const UARainLook &k, UARainPlace place )
 			s_ground = z;
 	}
 	const float away = sqrtf((k.eye[0] - mid[0]) * (k.eye[0] - mid[0]) + (k.eye[1] - mid[1]) * (k.eye[1] - mid[1]) + (k.eye[2] - s_ground) * (k.eye[2] - s_ground));
-	// a near camera sees a small part of the map: fewer drops, equally dense
-	static bool s_far = false;
-	if (away > (s_far ? 480.0f : 560.0f) != s_far)
+	// a near camera sees a small part of the map: fewer drops, equally dense. The highest sees more than twice the land:
+	// the same drops over all of it, so there are as many of them on the screen as before
+	static int s_step = 0;		// 0 near, 1 usual, 2 from far above
+	const int step = away > (s_step == 2 ? 1080.0f : 1160.0f) ? 2 : away > (s_step >= 1 ? 480.0f : 560.0f) ? 1 : 0;
+	if (step != s_step)
 	{
-		s_far = !s_far;
+		s_step = step;
 		for (Drop &d : s_drops)
 			d.pass = -1;
 	}
-	const float square = s_far ? FAR_SQUARE : NEAR_SQUARE, perSquare = 1.0f / square;
-	const float wide = 0.17f + away * 0.00060f;		// about the same number of pixels from every camera height
+	const float square = SQUARES[s_step], perSquare = 1.0f / square;
+	const float longer = s_step == 2 ? 1.4f : 1.0f, wide = 0.17f + away * 0.00060f;		// about the same number of pixels from every camera height
 
 	float m[16];
 	for (int i = 0; i < 4; ++i)
@@ -131,7 +133,7 @@ void UARain_draw( const UARainLook &k, UARainPlace place )
 
 	const float length = sqrtf(1.0f + WIND_X * WIND_X + WIND_Y * WIND_Y);
 	const float fall[3] = { WIND_X / length, WIND_Y / length, -1.0f / length };
-	const int count = (int)((s_far ? FAR_DROPS : NEAR_DROPS) * k.power);
+	const int count = (int)((s_step ? FAR_DROPS : NEAR_DROPS) * k.power);
 	s_out.clear();
 	for (int i = 0; i < count; ++i)
 	{
@@ -175,7 +177,7 @@ void UARain_draw( const UARainLook &k, UARainPlace place )
 			const float l = sqrtf(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]);
 			if (l < 0.001f)
 				continue;
-			const float half = wide * (0.7f + 0.5f * near01) / l, tail = 15.0f + 12.0f * near01;
+			const float half = wide * (0.7f + 0.5f * near01) / l, tail = (15.0f + 12.0f * near01) * longer;
 			float a[3], b[3], c[3], q[3];
 			for (int n = 0; n < 3; ++n)
 			{

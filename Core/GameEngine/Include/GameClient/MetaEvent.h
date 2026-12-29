@@ -27,6 +27,7 @@
 
 #pragma once
 
+#include "GameClient/UALabelText.h"
 #include "Common/SubsystemInterface.h"
 #include "GameClient/InGameUI.h"
 
@@ -348,8 +349,8 @@ public:
 	CommandUsableInType			m_usableIn;				///< the allowed place the command can be used in
 	// Next fields are added for Key mapping Dialog
 	MappableKeyCategories		m_category;				///< This is the category the key falls under
-	UnicodeString						m_description;		///< The description string for the keys
-	UnicodeString						m_displayName;		///< The display name of our command
+	UALabelText							m_description;		///< The description string for the keys
+	UALabelText							m_displayName;		///< The display name of our command
 };
 EMPTY_DTOR(MetaMapRec)
 
@@ -395,6 +396,11 @@ public:
 
 	MetaMap();
 	virtual ~MetaMap() override;
+
+	/// UA build: the key of the network pause by its name without "KEY_"; FALSE if unknown
+	Bool setPauseKey(const char* name);
+	/// UA build: what to press for a command, such as "Q" or "Ctrl + A"; empty if it has no key
+	AsciiString uaKeyName(GameMessage::Type meta) const;
 
 	virtual void init() override { }
 	virtual void reset() override { }

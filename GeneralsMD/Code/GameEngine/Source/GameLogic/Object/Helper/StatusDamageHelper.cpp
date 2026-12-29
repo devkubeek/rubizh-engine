@@ -40,8 +40,11 @@
 // ------------------------------------------------------------------------------------------------
 StatusDamageHelper::StatusDamageHelper( Thing *thing, const ModuleData *modData ) : ObjectHelper( thing, modData )
 {
-	m_statusToHeal = OBJECT_STATUS_NONE;
-	m_frameToHeal = 0;
+	for( Int kind = 0; kind < UA_KINDS; ++kind )
+	{
+		m_statusToHeal[kind] = OBJECT_STATUS_NONE;
+		m_frameToHeal[kind] = 0;
+	}
 
 	setWakeFrame(getObject(), UPDATE_SLEEP_FOREVER);
 }
@@ -57,21 +60,45 @@ StatusDamageHelper::~StatusDamageHelper()
 // ------------------------------------------------------------------------------------------------
 UpdateSleepTime StatusDamageHelper::update()
 {
-	DEBUG_ASSERTCRASH(m_frameToHeal <= TheGameLogic->getFrame(), ("StatusDamageHelper woke up too soon.") );
+	const UnsignedInt now = TheGameLogic->getFrame();
+	for( Int kind = 0; kind < UA_KINDS; ++kind )
+		if( m_frameToHeal[kind] <= now )
+			clearStatusCondition(kind);
+	return sleepTime();
+}
 
-	clearStatusCondition(); // We are sleep driven, so seeing an update means our timer is ready implicitly
-	return UPDATE_SLEEP_FOREVER;
+// ------------------------------------------------------------------------------------------------
+/** Until the first of the held statuses ends */
+// ------------------------------------------------------------------------------------------------
+UpdateSleepTime StatusDamageHelper::sleepTime() const
+{
+	const UnsignedInt now = TheGameLogic->getFrame();
+	UnsignedInt first = 0;
+	for( Int kind = 0; kind < UA_KINDS; ++kind )
+		if( m_statusToHeal[kind] != OBJECT_STATUS_NONE && (first == 0 || m_frameToHeal[kind] < first) )
+			first = m_frameToHeal[kind];
+	if( first == 0 )
+		return UPDATE_SLEEP_FOREVER;
+	return UPDATE_SLEEP(first > now ? first - now : 1);
+}
+
+UnsignedInt StatusDamageHelper::uaEnds( ObjectStatusTypes status ) const
+{
+	for( Int kind = 0; kind < UA_KINDS; ++kind )
+		if( m_statusToHeal[kind] == status )
+			return m_frameToHeal[kind];
+	return 0;
 }
 
 // ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------
-void StatusDamageHelper::clearStatusCondition()
+void StatusDamageHelper::clearStatusCondition( Int kind )
 {
-	if( m_statusToHeal != OBJECT_STATUS_NONE )
+	if( m_statusToHeal[kind] != OBJECT_STATUS_NONE )
 	{
-		getObject()->clearStatus( MAKE_OBJECT_STATUS_MASK(m_statusToHeal) );
-		m_statusToHeal = OBJECT_STATUS_NONE;
-		m_frameToHeal = 0;
+		getObject()->clearStatus( MAKE_OBJECT_STATUS_MASK(m_statusToHeal[kind]) );
+		m_statusToHeal[kind] = OBJECT_STATUS_NONE;
+		m_frameToHeal[kind] = 0;
 	}
 }
 
@@ -81,15 +108,21 @@ void StatusDamageHelper::doStatusDamage( ObjectStatusTypes status, Real duration
 {
 	Int durationAsInt = REAL_TO_INT_FLOOR(duration);
 
-	// Clear any different status we may have.  Re-getting the same status will just reset the timer
-	if( m_statusToHeal != status )
-		clearStatusCondition();
+	const Int kind = status == OBJECT_STATUS_MARKED || status == OBJECT_STATUS_FAERIE_FIRE ? UA_MARK : UA_OTHER;
+
+	// Rubizh: the weaker mark of a scout drone never pushes out the Faerie Fire of the Avenger, only one mark works at a time
+	if( status == OBJECT_STATUS_MARKED && m_statusToHeal[kind] == OBJECT_STATUS_FAERIE_FIRE && getObject()->testStatus(OBJECT_STATUS_FAERIE_FIRE) )
+		return;
+
+	// Clear a different status of the same kind.  Re-getting the same status will just reset the timer
+	if( m_statusToHeal[kind] != status )
+		clearStatusCondition(kind);
 
 	getObject()->setStatus( MAKE_OBJECT_STATUS_MASK(status) );
-	m_statusToHeal = status;
-	m_frameToHeal = TheGameLogic->getFrame() + durationAsInt;
+	m_statusToHeal[kind] = status;
+	m_frameToHeal[kind] = TheGameLogic->getFrame() + durationAsInt;
 
-	setWakeFrame( getObject(), UPDATE_SLEEP(durationAsInt) );
+	setWakeFrame( getObject(), sleepTime() );
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -106,21 +139,26 @@ void StatusDamageHelper::crc( Xfer *xfer )
 // ------------------------------------------------------------------------------------------------
 /** Xfer method
 	* Version Info;
-	* 1: Initial version */
+	* 1: Initial version
+	* 2: UA build: a mark and another status beside each other */
 // ------------------------------------------------------------------------------------------------
 void StatusDamageHelper::xfer( Xfer *xfer )
 {
 
 	// version
-	XferVersion currentVersion = 1;
+	XferVersion currentVersion = 2;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
 	// object helper base class
 	ObjectHelper::xfer( xfer );
 
-	xfer->xferUser( &m_statusToHeal, sizeof(ObjectStatusTypes) );// an enum
-	xfer->xferUnsignedInt( &m_frameToHeal );
+	// a save of version 1 has one status; it goes to the second place, a lone mark there still ends in time
+	for( Int kind = version >= 2 ? 0 : (Int)UA_OTHER; kind < UA_KINDS; ++kind )
+	{
+		xfer->xferUser( &m_statusToHeal[kind], sizeof(ObjectStatusTypes) );// an enum
+		xfer->xferUnsignedInt( &m_frameToHeal[kind] );
+	}
 
 }
 

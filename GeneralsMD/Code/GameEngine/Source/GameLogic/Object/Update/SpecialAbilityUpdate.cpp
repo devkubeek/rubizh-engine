@@ -57,6 +57,7 @@
 
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/LaserUpdate.h"
+#include "GameClient/UAPlaces.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
 #include "GameLogic/Module/SpecialAbilityUpdate.h"
 #include "GameLogic/Module/SpecialPowerModule.h"
@@ -1208,6 +1209,8 @@ Bool SpecialAbilityUpdate::continuePreparation()
         return false;
       }
 
+      UAPlaces_capturing( target, getObject(), m_prepFrames, data->m_preparationFrames );		// UA build: for the picture only
+
       if (data->m_doCaptureFX)
       {
         Drawable *targetDraw = target->getDrawable();
@@ -1301,7 +1304,9 @@ void SpecialAbilityUpdate::triggerAbilityEffect()
           // lock it just till the weapon is empty or the attack is "done"
           object->setWeaponLock( SECONDARY_WEAPON, LOCKED_TEMPORARILY );
           AIUpdateInterface *ai = object->getAIUpdateInterface();
-          if( ai )
+          // UA build: this comes back every PersistentPrepTime. Ordered anew each time, a weapon that aims for as long (PreAttackDelay) began to
+          // aim again and again and never fired: the soldier with the Javelin stood there with his laser on.
+          if( ai && !(ai->isAttacking() && ai->getCurrentVictim() == target) )
           {
             ai->aiAttackObject( target, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI );
           }

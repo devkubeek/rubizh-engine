@@ -28,6 +28,8 @@
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#include "GameClient/UACamera.h"
+
 #include "Common/ActionManager.h"
 #include "Common/GameAudio.h"
 #include "Common/GameEngine.h"
@@ -38,13 +40,16 @@
 #include "Common/ThingTemplate.h"
 
 #include "GameClient/UAHud.h"
+#include "GameClient/UAUnits.h"
 #include "GameLogic/Damage.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/Squad.h"
+#include "GameLogic/UABridgeHoles.h"
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/ContainModule.h"
 #include "GameLogic/Module/UpdateModule.h"
+#include "GameLogic/UARescue.h"
 
 #include "GameClient/ControlBar.h"
 #include "GameClient/Display.h"
@@ -184,7 +189,8 @@ Bool CanSelectDrawable( const Drawable *draw, Bool dragSelecting )
 	}
 
 	// You cannot select something that has a logic override of unselectability or masked
-	if( obj->getStatusBits().testForAny( MAKE_OBJECT_STATUS_MASK2( OBJECT_STATUS_UNSELECTABLE, OBJECT_STATUS_MASKED ) ) )
+	const Bool uaWounded = !dragSelecting && UARescue_lies( obj->getID() );		// UA build: a click takes a wounded man, a frame round the squad does not
+	if( !uaWounded && obj->getStatusBits().testForAny( MAKE_OBJECT_STATUS_MASK2( OBJECT_STATUS_UNSELECTABLE, OBJECT_STATUS_MASKED ) ) )
 	{
 		return FALSE;
 	}
@@ -397,6 +403,11 @@ GameMessageDisposition SelectionTranslator::translateGameMessage(const GameMessa
 		}
 		case GameMessage::MSG_MOUSE_LEFT_CLICK:
 		{
+			{
+				const IRegion2D region = msg->getArgument(0)->pixelRegion;
+				const ICoord2D uaAt = { (region.lo.x + region.hi.x) / 2, (region.lo.y + region.hi.y) / 2 };
+				UABridgeHoles_click(&uaAt);			// UA build: a bridge shows its health
+			}
 			disp = onMouseLeftClick(msg);
 			break;
 		}
@@ -773,7 +784,11 @@ GameMessageDisposition SelectionTranslator::onMouseLeftClick(MAYBE_UNUSED const 
 	}
 
 	SelectionInfo si;
-	if (contextCommandForNewSelection(currentList, &drawablesThatWillSelect, &si, isPoint))
+	const Bool context = contextCommandForNewSelection(currentList, &drawablesThatWillSelect, &si, isPoint);
+	// UA build: Alt and a click on a machine of a unit means this machine alone, not a way point under it
+	const Object *single = isPoint && drawablesThatWillSelect.size() == 1 && drawablesThatWillSelect.front() ? drawablesThatWillSelect.front()->getObject() : nullptr;
+	const Bool alone = single && TheKeyboard->isAlt() && single->isLocallyControlled() && UAUnits_numberOf(single->getID()) > 0;
+	if (context && !alone)
 	{
 		return KEEP_MESSAGE;
 	}
@@ -870,6 +885,10 @@ GameMessageDisposition SelectionTranslator::onMouseLeftClick(MAYBE_UNUSED const 
 
 	// If we've made it here, its time to do some selecting.
 
+	// UA build: a click on a machine of a unit takes the whole unit, with Alt only this one
+	if (single && !alone && si.newCountMine == 1 && si.newCountMineBuildings == 0 && si.selectMine)
+		UAUnits_mates(single, &drawablesThatWillSelect);
+
 	// Whenever we manually select something, reset the last selected group.
 	m_lastGroupSelGroup = -1;
 
@@ -877,6 +896,9 @@ GameMessageDisposition SelectionTranslator::onMouseLeftClick(MAYBE_UNUSED const 
 	{
 		// If this was a point, shift was pressed and we already have that unit selected, then we
 		// need to deselect those units.
+		// UA build: one of a group that is selected as a whole leaves the group too
+		if (single && drawablesThatWillSelect.size() == 1)
+			UAUnits_leave(single->getID());
 		GameMessage *newMsg = TheMessageStream->appendMessage(GameMessage::MSG_REMOVE_FROM_SELECTED_GROUP);
 		Drawable *draw = nullptr;
 		DrawableListIt it;
@@ -1168,6 +1190,8 @@ GameMessageDisposition SelectionTranslator::onMetaCreateTeam(MAYBE_UNUSED const 
 	if ( group >= 0 && group < 10 )
 	{
 		DEBUG_LOG(("META: create team %d",group));
+		if (UAUnits_form(group))		// UA build: the groups on keys
+			return DESTROY_MESSAGE;
 		// Assign selected items to a group
 		GameMessage *newmsg = TheMessageStream->appendMessage((GameMessage::Type)(GameMessage::MSG_CREATE_TEAM0 + group));
 		Drawable *drawable = TheGameClient->getDrawableList();
@@ -1190,6 +1214,8 @@ GameMessageDisposition SelectionTranslator::onMetaSelectTeam(MAYBE_UNUSED const 
 	if ( group >= 0 && group < 10 )
 	{
 		DEBUG_LOG(("META: select team %d",group));
+		if (UAUnits_key(group, FALSE))		// UA build: the groups on keys
+			return DESTROY_MESSAGE;
 
 		UnsignedInt now = timeGetTime();
 		if ( m_lastGroupSelTime == 0 )
@@ -1218,7 +1244,7 @@ GameMessageDisposition SelectionTranslator::onMetaSelectTeam(MAYBE_UNUSED const 
 					{
 						// if there's someone in the group, center the camera on them.
 						Drawable* drawable = objlist[numObjs - 1]->getDrawable();
-						TheTacticalView->userLookAt( drawable->getPosition() );
+						UACamera_go( drawable->getPosition() );
 						performSelection = !TheInGameUI->areAllObjectsSelected( objlist );
 					}
 				}
@@ -1262,6 +1288,8 @@ GameMessageDisposition SelectionTranslator::onMetaAddTeam(MAYBE_UNUSED const Gam
 	if ( group >= 0 && group < 10 )
 	{
 		DEBUG_LOG(("META: select team %d",group));
+		if (UAUnits_key(group, TRUE))		// UA build: the groups on keys
+			return DESTROY_MESSAGE;
 
 		UnsignedInt now = timeGetTime();
 		if ( m_lastGroupSelTime == 0 )
@@ -1285,7 +1313,7 @@ GameMessageDisposition SelectionTranslator::onMetaAddTeam(MAYBE_UNUSED const Gam
 					if (numObjs > 0)
 					{
 						// if there's someone in the group, center the camera on them.
-						TheTacticalView->userLookAt( objlist[numObjs-1]->getDrawable()->getPosition() );
+						UACamera_go( objlist[numObjs-1]->getDrawable()->getPosition() );
 					}
 				}
 			}
@@ -1341,6 +1369,8 @@ GameMessageDisposition SelectionTranslator::onMetaViewTeam(MAYBE_UNUSED const Ga
 	if ( group >= 0 && group < 10 )
 	{
 		DEBUG_LOG(("META: view team %d",group));
+		if (UAUnits_look(group))
+			return DESTROY_MESSAGE;
 		Player *player = ThePlayerList->getLocalPlayer();
 		if (player)
 		{
@@ -1352,7 +1382,7 @@ GameMessageDisposition SelectionTranslator::onMetaViewTeam(MAYBE_UNUSED const Ga
 				if (numObjs > 0)
 				{
 					// if there's someone in the group, center the camera on them.
-					TheTacticalView->userLookAt( objlist[ numObjs-1 ]->getDrawable()->getPosition() );
+					UACamera_go( objlist[ numObjs-1 ]->getDrawable()->getPosition() );
 				}
 			}
 		}

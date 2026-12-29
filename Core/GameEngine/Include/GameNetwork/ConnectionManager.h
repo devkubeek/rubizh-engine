@@ -103,6 +103,7 @@ public:
 
 	PlayerLeaveCode processPlayerLeave(NetPlayerLeaveCommandMsg *msg);
 	Bool canILeave();																///< Returns true if the local player is allowed to leave.
+	AsciiString uaWaitsFor(UnsignedInt frame);		///< UA build: whose orders for this frame are missing, who has not acknowledged, for the log
 
 	// Bandwidth metrics
 	Real getIncomingBytesPerSecond();

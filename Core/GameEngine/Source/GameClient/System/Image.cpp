@@ -38,6 +38,7 @@
 #include "Common/INI.h"
 #include "Common/GlobalData.h"
 #include "GameClient/Image.h"
+#include "GameClient/UALang.h"
 #include "Common/NameKeyGenerator.h"
 
 // PRIVATE DATA ///////////////////////////////////////////////////////////////////////////////////
@@ -213,6 +214,15 @@ ImageCollection::~ImageCollection()
 void ImageCollection::addImage( Image *image )
 {
   m_imageMap[TheNameKeyGenerator->nameToLowercaseKey(image->getName())]=image;
+	// UA build: a picture with letters on it has a twin for each language, "UA_AnnT0_En" for "UA_AnnT0"
+	for (Int language = UALANG_EN; language < UALANG_COUNT; ++language)
+	{
+		AsciiString name = image->getName();
+		if (!name.endsWith(UALang_pictures(language)))
+			continue;
+		name.truncateBy(3);
+		m_twins[language][TheNameKeyGenerator->nameToLowercaseKey(name)] = image;
+	}
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -228,6 +238,42 @@ const Image *ImageCollection::findImage( NameKeyType namekey ) const
 const Image *ImageCollection::findImageByName( const AsciiString& name ) const
 {
 	return findImage(TheNameKeyGenerator->nameToLowercaseKey(name));
+}
+
+//-------------------------------------------------------------------------------------------------
+/** UA build: what a picture shows goes to the other one and back, pointers to both stay good */
+//-------------------------------------------------------------------------------------------------
+void Image::exchange( Image &other )
+{
+	std::swap(m_filename, other.m_filename);
+	std::swap(m_textureSize, other.m_textureSize);
+	std::swap(m_UVCoords, other.m_UVCoords);
+	std::swap(m_imageSize, other.m_imageSize);
+	std::swap(m_rawTextureData, other.m_rawTextureData);
+	std::swap(m_status, other.m_status);
+}
+
+//-------------------------------------------------------------------------------------------------
+/** UA build: a picture and its twin exchange all but their names. No twin of the language: the English one */
+//-------------------------------------------------------------------------------------------------
+void ImageCollection::setLanguage( Int language )
+{
+	for (const std::pair<Image *, Image *> &both : m_exchanged)
+		both.first->exchange(*both.second);
+	m_exchanged.clear();
+	if (language == UALANG_UK)
+		return;
+	const ImageMap &own = m_twins[language];
+	for (const ImageMap::value_type &english : m_twins[UALANG_EN])
+	{
+		const ImageMap::iterator usual = m_imageMap.find(english.first);
+		if (usual == m_imageMap.end())
+			continue;
+		const ImageMap::const_iterator twin = own.find(english.first);
+		Image *shown = twin == own.end() ? english.second : twin->second;
+		usual->second->exchange(*shown);
+		m_exchanged.push_back({ usual->second, shown });
+	}
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -280,5 +326,6 @@ void ImageCollection::load( Int textureSize )
 
 	ini.loadDirectory("Data\\INI\\MappedImages\\HandCreated", INI_LOAD_OVERWRITE, nullptr );
 
+	setLanguage(UALang_now());
 
 }

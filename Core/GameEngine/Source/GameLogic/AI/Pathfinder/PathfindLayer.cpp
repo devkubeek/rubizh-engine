@@ -28,6 +28,8 @@
 
 PathfindLayer::PathfindLayer() : m_blockOfMapCells(nullptr), m_layerCells(nullptr), m_bridge(nullptr),
 m_destroyed(FALSE),
+m_uaPontoon(FALSE),
+m_uaSeen(0),
 m_height(0),
 m_width(0),
 m_xOrigin(0),
@@ -75,6 +77,8 @@ void PathfindLayer::reset()
 	m_endCell.x = -1;
 	m_endCell.y = -1;
 	m_layer = LAYER_GROUND;
+	m_uaPontoon = FALSE;
+	m_uaSeen = 0;
 }
 
 /**
@@ -579,7 +583,7 @@ void PathfindLayer::classifyLayerMapCell( Int i, Int j , PathfindCell *cell, Bri
 	center.x += PATHFIND_CELL_SIZE/2;
 	center.y += PATHFIND_CELL_SIZE/2;
 	if (cell->getType()!=PathfindCell::CELL_IMPASSABLE) {
-		if (!(cell->getConnectLayer()==LAYER_GROUND) ) {
+		if (!(cell->getConnectLayer()==LAYER_GROUND) && !m_uaPontoon ) {
 			// Check for bridge clearance.  If the ground isn't 1 pathfind cells below, mark impassable.
 			Real groundHeight = TheTerrainLogic->getLayerHeight( center.x, center.y, LAYER_GROUND );
 			Real bridgeHeight = theBridge->getBridgeHeight( &center, nullptr );

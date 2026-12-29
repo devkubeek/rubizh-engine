@@ -48,6 +48,8 @@
 #include "GameLogic/Module/SlavedUpdate.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/ObjectCreationList.h"
+#include "GameLogic/UABlast.h"
+#include "GameLogic/UATrophy.h"
 #include "GameLogic/Weapon.h"
 
 
@@ -221,7 +223,7 @@ void SlowDeathBehavior::beginSlowDeath(const DamageInfo *damageInfo)
 			{
 				// this object sinks slowly after it dies so don't draw a
 				// floating shadow decal on the ground above it.
-				obj->getDrawable()->setShadowsEnabled(false);
+				// UA build: his shadow is that of his body and not a round spot any more, so he keeps it until he sinks
 				draw->setTerrainDecalFadeTarget( 0.0f, -0.2f );
 			}
 
@@ -262,7 +264,8 @@ void SlowDeathBehavior::beginSlowDeath(const DamageInfo *damageInfo)
 
 		UnsignedInt now = TheGameLogic->getFrame();
 
-		if (d->m_flingForce > 0)
+		const Bool uaFlies = UABlast_dies(obj, damageInfo ? damageInfo->in.m_sourceID : INVALID_ID, d->m_flingForce > 0);		// UA build: away from the explosion
+		if (d->m_flingForce > 0 && !uaFlies)
 		{
 
 
@@ -404,6 +407,13 @@ UpdateSleepTime SlowDeathBehavior::update()
 
 	UnsignedInt now = TheGameLogic->getFrame();
 
+	// UA build: a wreck that a tractor may fetch waits
+	if (UATrophy_holds(obj))
+	{
+		++m_sinkFrame;
+		++m_midpointFrame;
+		++m_destructionFrame;
+	}
 
 	if ((m_flags & (1<<FLUNG_INTO_AIR)) != 0)
 	{
@@ -450,6 +460,8 @@ UpdateSleepTime SlowDeathBehavior::update()
 	{
 		// disable Physics (if any) so that we can control the sink...
 		obj->setDisabled( DISABLED_HELD );
+		if (now == m_sinkFrame && obj->isKindOf(KINDOF_INFANTRY) && obj->getDrawable())
+			obj->getDrawable()->setShadowsEnabled(false);
 		Coord3D pos = *obj->getPosition();
 		pos.z -= d->m_sinkRate / m_acceleratedTimeScale;
 		obj->setPosition( &pos );

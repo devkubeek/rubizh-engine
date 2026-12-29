@@ -141,6 +141,8 @@ public:
 
 	void validate();
 
+	Real uaSpeedASecond() const { return m_maxSpeed.atRate(BaseFps) * BaseFps; }		///< UA build: for hints, a Locomotor of its own would roll dice of the match
+
 private:
 
 	/// TheSuperHackers @info Speeds authored in INI are understated by the forward speed the Locomotor measures
@@ -260,6 +262,11 @@ public:
 	Bool locoUpdate_maintainCurrentPosition(Object* obj);
 
 	void uaSetLoad(Real k) { m_uaLoad = k; }		///< UA build: a machine with extra armour is slower
+	void uaSetGrip(Real now, Real usual) { m_uaGrip = now; m_uaUsualGrip = usual; }	///< UA build: mud (UAMud.h)
+	void uaSetRide(Bool on) { m_uaRide = on; }		///< UA build: it has weight (UARide.h), told before every step
+	Real uaTopSpeed() const { return m_template->m_maxSpeed; }	///< of the rules, units a frame
+	Real uaMaxSpeed(BodyDamageType condition, Real grip) const;
+	Real uaUsualSpeed(BodyDamageType condition) const { return uaMaxSpeed(condition, m_uaGrip < m_uaUsualGrip ? m_uaUsualGrip : m_uaGrip); }	///< without a moment of spinning wheels
 	Real getMaxSpeedForCondition(BodyDamageType condition) const;  ///< get max speed given condition
 	Real getMaxTurnRate(BodyDamageType condition) const;  ///< get max turning rate given condition
 	Real getMaxAcceleration(BodyDamageType condition) const;  ///< get acceleration given condition
@@ -382,6 +389,10 @@ public:
 
 	Bool isMovingBackwards() const {return getFlag(MOVING_BACKWARDS);}
 
+	/// UA build: a tracked machine drives this way backwards, its front to the enemy (UADrive.h)
+	void uaSetBacksOff(Bool b) { setFlag(UA_BACKS_OFF, b); if (!b && getAppearance() == LOCO_TREADS) setFlag(MOVING_BACKWARDS, false); }
+	Bool uaBacksOff() const { return getFlag(UA_BACKS_OFF); }
+
 	void startMove(); ///< Indicates that a move is starting, primarily to reset the donut timer. jba.
 
 protected:
@@ -453,7 +464,8 @@ private:
 		DOING_THREE_POINT_TURN,	// If we are doing a 3 pt turn.
 		CLIMBING,								// If we are in the process of climbing.
 		IS_CLOSE_ENOUGH_DIST_3D,
-		OFFSET_INCREASING
+		OFFSET_INCREASING,
+		UA_BACKS_OFF						// UA build, see uaSetBacksOff
 	};
 
 	Bool getFlag(LocoFlag f) const { return (m_flags & (1 << f)) != 0; }
@@ -464,7 +476,12 @@ private:
 	Real				m_brakingFactor;
 	Real				m_maxLift;
 	Real				m_maxSpeed;
+	Bool				m_uaRide = FALSE;			///< not saved, like the next ones: told anew before every step
+	Real				m_uaTurn = 0.0f;			///< how fast the hull turns, radians a frame
+	UnsignedInt	m_uaTurnFrame = 0;
 	Real				m_uaLoad = 1.0f;
+	Real				m_uaGrip = 1.0f;
+	Real				m_uaUsualGrip = 1.0f;
 	Real				m_maxAccel;
 	Real				m_maxBraking;
 	Real				m_maxTurnRate;

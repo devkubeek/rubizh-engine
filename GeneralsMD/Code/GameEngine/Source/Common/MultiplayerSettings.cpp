@@ -85,38 +85,7 @@ MultiplayerSettings::MultiplayerSettings()
 	m_randomColor;
 
   m_gotDefaultStartingMoney = false;
-	// GeneralsX @tweak fbraz 30/03/2026 Add larger starting money options to the default list
-	// Ensure these values exist so the UI dropdown includes them even if INI doesn't define them
-	{
-		Money money100k; money100k.setStartingCash(100000);
-		Money money150k; money150k.setStartingCash(150000);
-		Money money200k; money200k.setStartingCash(200000);
-
-		Bool found = FALSE;
-		for (MultiplayerStartingMoneyList::const_iterator it = m_startingMoneyList.begin(); it != m_startingMoneyList.end(); ++it)
-		{
-			if ( it->amountEqual(money100k) ) { found = TRUE; break; }
-		}
-		if (!found) addStartingMoneyChoice(money100k, FALSE);
-
-		found = FALSE;
-		for (MultiplayerStartingMoneyList::const_iterator it = m_startingMoneyList.begin(); it != m_startingMoneyList.end(); ++it)
-		{
-			if ( it->amountEqual(money150k) ) { found = TRUE; break; }
-		}
-		if (!found) addStartingMoneyChoice(money150k, FALSE);
-
-		found = FALSE;
-		for (MultiplayerStartingMoneyList::const_iterator it = m_startingMoneyList.begin(); it != m_startingMoneyList.end(); ++it)
-		{
-			if ( it->amountEqual(money200k) ) { found = TRUE; break; }
-		}
-		if (!found) addStartingMoneyChoice(money200k, FALSE);
-	}
-
-	// Ensure starting money choices are in ascending order for UI presentation
-	std::sort(m_startingMoneyList.begin(), m_startingMoneyList.end(),
-		[](const Money &a, const Money &b) { return a.countMoney() < b.countMoney(); });
+	// UA build: the choices of starting money are those of Multiplayer.ini alone, no 100000 and more
 }
 
 MultiplayerColorDefinition::MultiplayerColorDefinition()

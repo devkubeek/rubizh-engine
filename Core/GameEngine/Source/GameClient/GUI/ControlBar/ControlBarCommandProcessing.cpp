@@ -42,6 +42,8 @@
 #include "Common/PlayerTemplate.h"
 
 #include "GameClient/UAHud.h"
+#include "GameClient/UATacticsAim.h"
+#include "GameClient/UAQueue.h"
 #include "GameClient/CommandXlat.h"
 #include "GameClient/ControlBar.h"
 #include "GameClient/Drawable.h"
@@ -53,9 +55,12 @@
 #include "GameClient/InGameUI.h"
 #include "GameClient/AnimateWindowManager.h"
 
+#include "GameLogic/UADig.h"
+#include "GameLogic/UASpecOps.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/Module/ProductionUpdate.h"
+#include "GameLogic/UAGhost.h"
 
 
 
@@ -160,7 +165,8 @@ CBCommandStatus ControlBar::processCommandUI( GameWindow *control,
 	// if the button is flashing, tell it to stop flashing
 	commandButton->setFlashCount(0);
 
-	if( commandButton->getCommandType() != GUI_COMMAND_EXIT_CONTAINER )
+	// UA build: a button without a picture of its own, a place in the queue, keeps the one that it shows
+	if( commandButton->getCommandType() != GUI_COMMAND_EXIT_CONTAINER && commandButton->getButtonImage() )
 	{
 		GadgetButtonSetEnabledImage( control, UAHud_sideImage( commandButton->getButtonImage() ) );
 	}
@@ -276,7 +282,7 @@ CBCommandStatus ControlBar::processCommandUI( GameWindow *control,
 			DEBUG_ASSERTCRASH(spTemplate != nullptr, ("Special Power Button is missing Special Power template"));
 
 			SpecialPowerType spType = spTemplate->getSpecialPowerType();
-			Object* obj = ThePlayerList->getLocalPlayer()->findMostReadyShortcutSpecialPowerOfType( spType );
+			Object* obj = ThePlayerList->getLocalPlayer()->findMostReadyShortcutSpecialPowerOfType( spType, spTemplate );
 			if( !obj )
 				break;
 			Drawable *draw = obj->getDrawable();
@@ -396,6 +402,13 @@ CBCommandStatus ControlBar::processCommandUI( GameWindow *control,
 												 commandButton->getThingTemplate()->getName().str()) );
 
 			CanMakeType cmt = TheBuildAssistant->canMakeUnit(factory, whatToBuild);
+			// UA build: orders that are still on their way take their money and their place too
+			if (cmt == CANMAKE_OK && UAQueue_cost() > 0 &&
+					(UnsignedInt)(UAQueue_cost() + UAGhost_cost(whatToBuild, factory->getControllingPlayer())) > factory->getControllingPlayer()->getMoney()->countMoney())
+				cmt = CANMAKE_NO_MONEY;
+			else if (cmt == CANMAKE_OK && factory->getProductionUpdateInterface() &&
+					factory->getProductionUpdateInterface()->getProductionCount() + UAQueue_waiting(factory) >= MAX_BUILD_QUEUE_BUTTONS)
+				cmt = CANMAKE_QUEUE_FULL;
 
 			if (cmt == CANMAKE_NO_MONEY)
 			{
@@ -448,6 +461,7 @@ CBCommandStatus ControlBar::processCommandUI( GameWindow *control,
 			GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_QUEUE_UNIT_CREATE );
 			msg->appendIntegerArgument( whatToBuild->getTemplateID() );
 			msg->appendIntegerArgument( productionID );
+			UAQueue_ask( factory, whatToBuild, productionID );
 
 			break;
 
@@ -628,6 +642,30 @@ CBCommandStatus ControlBar::processCommandUI( GameWindow *control,
 		{
 			// This message always works on the currently selected team
 			TheMessageStream->appendMessage(GameMessage::MSG_DO_STOP);
+			break;
+		}
+
+		case GUI_COMMAND_UA_DIG:		// UA build: the player draws the trench
+			UAHud_aimDig();
+			break;
+
+		case GUI_COMMAND_UA_HOLD: case GUI_COMMAND_UA_CAREFUL:		// UA build: at once, without a place
+			UATacticsAim_order(commandButton->getCommandType() - GUI_COMMAND_UA_HOLD);
+			break;
+		case GUI_COMMAND_UA_ASSAULT:
+			UAHud_aimAssault();
+			break;
+
+		// UA build: for the currently selected team too
+		case GUI_COMMAND_UA_MINE:
+		case GUI_COMMAND_UA_CHARGE:
+		{
+			GameMessage *msg = TheMessageStream->appendMessage(GameMessage::MSG_UA_SHOP);
+			Coord3D nowhere;
+			nowhere.zero();
+			msg->appendIntegerArgument(commandButton->getCommandType() == GUI_COMMAND_UA_MINE ? UASPEC_MINE : UASPEC_CHARGE);
+			msg->appendObjectIDArgument(INVALID_ID);
+			msg->appendLocationArgument(nowhere);
 			break;
 		}
 

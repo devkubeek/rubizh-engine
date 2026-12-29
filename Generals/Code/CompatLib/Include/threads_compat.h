@@ -73,12 +73,11 @@ inline void EnterCriticalSection(CRITICAL_SECTION *cs) {
 
 // Leave a critical section (unlock)
 inline void LeaveCriticalSection(CRITICAL_SECTION *cs) {
-    cs->ref_count--;
-    
-    if (cs->ref_count == 0) {
+    // UA build: the mutex is recursive and counts by itself, so every enter needs its own unlock. One unlock for all of them kept the
+    // lock after a nested enter, and the next thread that asked for it waited for ever.
+    if (--cs->ref_count == 0)
         cs->owner = 0;
-        pthread_mutex_unlock(&cs->mutex);
-    }
+    pthread_mutex_unlock(&cs->mutex);
 }
 
 #ifdef __cplusplus

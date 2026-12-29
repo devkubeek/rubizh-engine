@@ -347,6 +347,12 @@ void HRawAnimClass::Get_Translation(Vector3& trans, int pividx, float frame ) co
 		motion->Z->Get_Vector((int)frame1,&(trans1[2]));
 	}
 
+	// UA build: a piece of a building in stages waits 400 deep until its time; it is there at once and does not fly up out of the ground
+	if (WWMath::Fabs(trans1[2] - trans0[2]) > 300.0f) {
+		trans=trans0;
+		return;
+	}
+
 	Vector3::Lerp( trans0, trans1, ratio, &trans );
 }
 

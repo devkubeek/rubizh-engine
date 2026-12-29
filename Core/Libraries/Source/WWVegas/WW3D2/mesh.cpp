@@ -48,6 +48,7 @@
 #include "WWMath/aaplane.h"
 #include "aabtree.h"
 #include "WWLib/chunkio.h"
+#include "WWLib/UAUsed.h"
 #include "w3d_util.h"
 #include "meshmdl.h"
 #include "meshgeometry.h"
@@ -66,6 +67,7 @@
 #include "visrasterizer.h"
 #include "WWDebug/wwmemlog.h"
 #include "dx8rendererdebugger.h"
+#include <vector>
 #include <WWDebug/wwprofile.h>
 
 static unsigned MeshDebugIdCount;
@@ -88,6 +90,23 @@ static SimpleDynVecClass<uint32> temp_apt;
 ** Temporary storage used during decal creation
 */
 static DynamicVectorClass<Vector3>	_TempVertexBuffer;
+bool MeshClass::UA_Whole = false;
+
+// UA build: parts that are seen through alone (UA_Fade) wait here, or the ground would show through them instead of the body that is drawn after them
+static std::vector<MeshClass *> s_uaLate;
+
+void MeshClass::UA_Draw_Late()
+{
+	if (s_uaLate.empty())
+		return;
+	for (MeshClass *mesh : s_uaLate)
+		for (DX8PolygonRendererListIterator it(&(mesh->Model->PolygonRendererList)); !it.Is_Done(); it.Next())
+			it.Peek_Obj()->Get_Texture_Category()->Add_Render_Task(it.Peek_Obj(), mesh);
+	TheDX8MeshRenderer.Flush();
+	for (MeshClass *mesh : s_uaLate)
+		mesh->Release_Ref();
+	s_uaLate.clear();
+}
 
 
 MeshClass::MeshClass() :
@@ -357,6 +376,8 @@ void MeshClass::Render(RenderInfoClass & rinfo)
 	if (Is_Not_Hidden_At_All() == false) {
 		return;
 	}
+	if (UAUsed::On)
+		UAUsed::drawn("mesh", Get_Name(), WW3D::Get_Frame_Count());
 
 	// If static sort lists are enabled and this mesh has a sort level, put it on the list instead
 	// of rendering it.
@@ -366,7 +387,7 @@ void MeshClass::Render(RenderInfoClass & rinfo)
 
 		Set_Lighting_Environment(rinfo.light_environment);
 		//Add custom alpha
-		m_alphaOverride = rinfo.alphaOverride;
+		m_alphaOverride = UA_Whole ? rinfo.alphaOverride : rinfo.alphaOverride * UA_Fade;
 		m_materialPassAlphaOverride = rinfo.materialPassAlphaOverride;
 		m_materialPassEmissiveOverride = rinfo.materialPassEmissiveOverride;
 
@@ -393,7 +414,16 @@ void MeshClass::Render(RenderInfoClass & rinfo)
 			** If this mesh model has never been rendered, we need to generate the DX8 datastructures
 			*/
 			if (Model->PolygonRendererList.Is_Empty()) {
+				std::vector<Vector3> posed, normals;
+				if (Model->Get_Flag(MeshGeometryClass::SKIN) && Container && Container->Get_HTree()) {
+					posed.resize(Model->Get_Vertex_Count());
+					normals.resize(posed.size());
+					Get_Deformed_Vertices(posed.data(), normals.data());
+					UALess::Posed = posed.data();			// a man as he stands here, not in pieces: for his coarser levels
+					UALess::Posed_Normals = normals.data();
+				}
 				Model->Register_For_Rendering();
+				UALess::Posed = UALess::Posed_Normals = nullptr;
 				WWASSERT(!Model->PolygonRendererList.Is_Empty());
 			}
 
@@ -404,7 +434,7 @@ void MeshClass::Render(RenderInfoClass & rinfo)
 			{	Set_Lighting_Environment(rinfo.light_environment);
 
 				//Add custom alpha
-				m_alphaOverride = rinfo.alphaOverride;
+				m_alphaOverride = UA_Whole ? rinfo.alphaOverride : rinfo.alphaOverride * UA_Fade;
 				m_materialPassAlphaOverride = rinfo.materialPassAlphaOverride;
 				m_materialPassEmissiveOverride = rinfo.materialPassEmissiveOverride;
 			}
@@ -433,6 +463,12 @@ void MeshClass::Render(RenderInfoClass & rinfo)
 					(is_alpha == true))
 			{
 				render_base_passes = true;
+			}
+
+			if (render_base_passes && UA_Fade < 0.99f && !UA_Whole && !Model->Get_Flag(MeshGeometryClass::SORT) && WW3D::Is_Sorting_Enabled()) {
+				Add_Ref();
+				s_uaLate.push_back(this);
+				return;
 			}
 
 			if (render_base_passes) {
@@ -544,7 +580,7 @@ void MeshClass::Render_Material_Pass(MaterialPassClass * pass,IndexBufferClass *
 		DX8PolygonRendererListIterator it(&Model->PolygonRendererList);
 		while (!it.Is_Done()) {
 			if (it.Peek_Obj()->Get_Pass() == 0)
-				it.Peek_Obj()->Render(BaseVertexOffset);
+				it.Peek_Obj()->Render(BaseVertexOffset,this);
 			it.Next();
 		}
 
@@ -589,7 +625,7 @@ void MeshClass::Render_Material_Pass(MaterialPassClass * pass,IndexBufferClass *
 		if (temp_apt.Count() > 0) {
 
 			int buftype = BUFFER_TYPE_DYNAMIC_DX8;
-			if (Model->Get_Flag(MeshGeometryClass::SORT) && WW3D::Is_Sorting_Enabled()) {
+			if (Model->Get_Flag(MeshGeometryClass::SORT) && WW3D::Is_Sorting_Of_Buffers()) {
 				buftype = BUFFER_TYPE_DYNAMIC_SORTING;
 			}
 
@@ -664,6 +700,12 @@ void MeshClass::Render_Material_Pass(MaterialPassClass * pass,IndexBufferClass *
 			}
 		}
 		pass->Install_Materials();
+		// UA build: the shader of the pass hides back faces, but a two-sided mesh shows them
+		const bool both_sides = pass->Covers_Back_Faces() && Model->Get_Flag(MeshGeometryClass::TWO_SIDED);
+		const unsigned old_cull = DX8Wrapper::Get_DX8_Render_State(D3DRS_CULLMODE);
+		if (both_sides) {
+			DX8Wrapper::Set_DX8_Render_State(D3DRS_CULLMODE, D3DCULL_NONE);
+		}
 		Renderer::Set_Index_Buffer(ib,0);
 
 		SNAPSHOT_SAY(("Set_World_Transform"));
@@ -673,7 +715,7 @@ void MeshClass::Render_Material_Pass(MaterialPassClass * pass,IndexBufferClass *
 		while (!it.Is_Done()) {
 
 			if (it.Peek_Obj()->Get_Pass() == 0)
-				it.Peek_Obj()->Render(BaseVertexOffset);
+				it.Peek_Obj()->Render(BaseVertexOffset,this);
 			it.Next();
 		}
 
@@ -688,6 +730,9 @@ void MeshClass::Render_Material_Pass(MaterialPassClass * pass,IndexBufferClass *
 			//emissive was modified for this mesh instance, so need to restore the material setting which may be shared
 			//among other instances.
 			pass->Peek_Material()->Set_Emissive(oldEmissive);
+		}
+		if (both_sides) {
+			DX8Wrapper::Set_DX8_Render_State(D3DRS_CULLMODE, old_cull);
 		}
 		//MW: Need uninstall custom materials in case they leave D3D in unknown state
 		pass->UnInstall_Materials();

@@ -136,6 +136,31 @@ FontCharsClass *LoadUnicodeFallbackFont(Int size, Bool bold, const char *base_na
 	return last_resort;
 }
 
+// UA build: our letters lack only Chinese and Japanese, in names and in the chat. Those come from a font of the player's own
+// system, none is shipped. The search opens many files, so the answer is kept.
+FontCharsClass *LoadSystemFontOfAsia(Int size)
+{
+	static const char *const NAMES[] = { "Arial Unicode MS", "Hiragino Sans GB", "PingFang SC", "Microsoft YaHei", "SimSun", "Yu Gothic",
+		"Noto Sans CJK SC", "Noto Sans CJK JP", "WenQuanYi Zen Hei", "Droid Sans Fallback" };
+	static Int s_found = -1, s_looked = 0;
+	for (Int i = s_looked ? s_found : 0; i >= 0 && i < (Int)ARRAY_SIZE(NAMES); ++i)
+	{
+		FontCharsClass *font = WW3DAssetManager::Get_Instance()->Get_FontChars(NAMES[i], size, FALSE);
+		if (font != nullptr && font->Has_Glyph(0x4E2D))
+		{
+			s_found = i;
+			s_looked = 1;
+			return font;
+		}
+		if (font != nullptr)
+			font->Release_Ref();
+		if (s_looked)
+			break;
+	}
+	s_looked = 1;
+	return nullptr;
+}
+
 // GeneralsX @feature felipebraz 26/09/2026 Load Font Awesome Brands as dedicated brand icon fallback font
 static inline bool IsBrandFontName(const char *name)
 {
@@ -262,13 +287,14 @@ Bool W3DFontLibrary::loadFontData( GameFont *font )
 				}
 			}
 		}
+		const bool own = strncmp(name, "UA", 2) == 0 && fontChar->Has_Glyph(0xF179);		// ours since 28 December 2026: signs of systems inside
 		if (!skipFallback) {
-			fontChar->AlternateUnicodeFont = LoadUnicodeFallbackFont(size, bold, name);
+			fontChar->AlternateUnicodeFont = own ? LoadSystemFontOfAsia(size) : LoadUnicodeFallbackFont(size, bold, name);
 		}
 
 		// GeneralsX @feature felipebraz 26/09/2026 Provide brand glyph fallback for UI fonts
 		bool isBrandFont = IsBrandFontName(name);
-		if (!isBrandFont) {
+		if (!isBrandFont && !own) {
 			fontChar->AlternateBrandFont = LoadBrandFallbackFont(size, bold, name);
 		}
 	}

@@ -43,6 +43,7 @@
 #include "WW3D2/mesh.h"
 #include "dx8wrapper.h"
 #include "Renderer.h"
+#include "UALess.h"
 
 class DX8PolygonRendererClass;
 class DX8TextureCategoryClass;
@@ -66,6 +67,8 @@ class DX8PolygonRendererClass : public MultiListObjectClass
 	unsigned							pass;					// rendering pass
 
 public:
+	UALess::Level					UA_Levels[UALess::LEVELS];	// the same with fewer triangles, for far away
+
 	DX8PolygonRendererClass(
 		unsigned index_count,
 		MeshModelClass* mmc_,
@@ -77,7 +80,7 @@ public:
 	DX8PolygonRendererClass(const DX8PolygonRendererClass& src,MeshModelClass* mmc_);
 	virtual ~DX8PolygonRendererClass() override;
 
-	void								Render(/*const Matrix3D & tm,*/int base_vertex_offset);
+	void								Render(/*const Matrix3D & tm,*/int base_vertex_offset, MeshClass * ua_mesh=nullptr);
 	void								Render_Sorted(/*const Matrix3D & tm,*/int base_vertex_offset,const SphereClass & bounding_sphere);
 	void								Set_Vertex_Index_Range(unsigned min_vertex_index_,unsigned vertex_index_range_);
 
@@ -107,7 +110,7 @@ inline void DX8PolygonRendererClass::Set_Vertex_Index_Range(unsigned min_vertex_
 
 // ----------------------------------------------------------------------------
 
-inline void DX8PolygonRendererClass::Render(/*const Matrix3D & tm,*/int base_vertex_offset)
+inline void DX8PolygonRendererClass::Render(/*const Matrix3D & tm,*/int base_vertex_offset, MeshClass * ua_mesh)
 {
 //	DX8Wrapper::Set_Transform(D3DTS_WORLD,tm);
 //	SNAPSHOT_SAY(("Set_Transform"));
@@ -124,9 +127,14 @@ inline void DX8PolygonRendererClass::Render(/*const Matrix3D & tm,*/int base_ver
 	}
 	else {
 		SNAPSHOT_SAY(("Draw_Triangles(%d,%d,%d,%d)",index_offset,index_count-2,min_vertex_index,vertex_index_range));
+		const int less = ua_mesh ? UALess::Choose(UA_Levels, ua_mesh) : 0;
+		if (UA_Levels[0].count) {
+			UALess::Whole += index_count/3;
+			UALess::Drawn += (less ? UA_Levels[less - 1].count : index_count)/3;
+		}
 		Renderer::Draw_Triangles(
-			index_offset,
-			index_count/3,
+			less ? index_offset + UA_Levels[less - 1].from : index_offset,
+			(less ? UA_Levels[less - 1].count : index_count)/3,
 			min_vertex_index,
 			vertex_index_range);
 	}

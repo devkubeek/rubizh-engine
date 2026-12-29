@@ -50,6 +50,12 @@ class IndexBufferClass;
 class VertexBufferClass;
 class DX8RenderTypeArrayClass;
 class MeshClass;
+class TextureBaseClass;
+class Matrix3D;
+
+// UA: the large models of the menu are drawn by a program of their own, see UAMetal.cpp. Null in a match
+extern bool (*g_uaBeforeMesh)(MeshClass *mesh, TextureBaseClass *texture, const Matrix3D &world);
+extern void (*g_uaAfterMesh)();
 class MeshModelClass;
 class DX8PolygonRendererClass;
 class Vertex_Split_Table;
@@ -129,6 +135,8 @@ public:
 class DX8FVFCategoryContainer : public MultiListObjectClass
 {
 public:
+
+	IndexBufferClass *				UA_Peek_Index_Buffer() { return index_buffer; }
 	enum {
 		MAX_PASSES=4
 	};
@@ -265,6 +273,19 @@ protected:
 ** DX8SkinFVFCategoryContainer
 ** This is an FVFCategoryContainer for skin meshes
 */
+/**
+** UA build: a skin is bent by the processor. The soldiers of today have ten times the vertices of the old ones and are drawn
+** three times a picture (shadow map, water mirror, world): the bent vertices stay in buffers of their own until the picture
+** is over, and only a skin whose bones have moved since is bent again.
+*/
+class UASkins
+{
+public:
+	static void New_Picture();
+	static void Release();				// before the device is reset
+	static inline bool Keep = true;		// false: as it was, for comparisons
+};
+
 class DX8SkinFVFCategoryContainer: public DX8FVFCategoryContainer
 {
 public:
@@ -289,6 +310,7 @@ private:
 
 	void Reset();
 	void clearVisibleSkinList();
+	void UA_Render_Kept();
 
 	unsigned int								VisibleVertexCount;
 	MeshClass *									VisibleSkinHead;

@@ -78,6 +78,8 @@ public:
 	virtual Bool areAllQueuesEmpty() = 0;
 
 	virtual void quitGame() = 0;																			///< Quit the game right now.
+	virtual void uaLetGo() = 0;				///< UA build: the match is over for this player, leave without waiting for the others
+	virtual AsciiString uaLeaveState() = 0;	///< UA build: how far the leaving is and what it waits for, for the log
 
 	virtual void selfDestructPlayer(Int index) = 0;
 

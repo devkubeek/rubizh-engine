@@ -50,6 +50,7 @@ public:
 	virtual void reset() override;
 	virtual void doParticles(RenderInfoClass &rinfo) override;
 	virtual void queueParticleRender() override;
+	void uaDrawAgain(RenderInfoClass &rinfo);	///< UA build: smoke, fire and sparks once more, for a second view of the world
 	///< returns the number of particles shown on screen per frame
 	virtual Int getOnScreenParticleCount() override { return m_onScreenParticleCount; }
 
@@ -57,6 +58,8 @@ private:
 	Bool finishedBatch(const ParticleSystem& system, const RefCountPtr<TextureClass>& texture, const ShaderClass& shader);
 	void initializeBatch(const ParticleSystem& system, const RefCountPtr<TextureClass>& texture, const ShaderClass& shader);
 	void flushParticleBatch(RenderInfoClass& rinfo, UnsignedInt& pointCount);
+
+	void drawTrails(RenderInfoClass& rinfo, const RGBColor& dim, Real sunShare);	///< UA build: smoke behind missiles and aircraft
 
 	enum { MAX_POINTS_PER_GROUP = 512 };
 
@@ -70,9 +73,12 @@ private:
 	ShareBufferClass<uint8> *m_angleBuffer;			///< array of particle orientations
 	TextureAtlasClass *m_textureAtlas;						///< the texture atlas that contains textures of particles
 	RectClass m_uvRects[MAX_POINTS_PER_GROUP];		///< array of particle UV texture coordinates
+	Real m_uaSunShares[MAX_POINTS_PER_GROUP];			///< UA build: how much lighter each particle is on the side of the sun
+	Vector3 m_uaToSun;
 	AABoxClass m_currentBoundingBox;
 
 	ShaderClass m_batchShader;									///< the shader used for batched particle draws
+	Bool m_uaAgain = FALSE;
 	Bool m_readyToRender;											///< if true, it is OK to render
 	ParticleSystemInfo::ParticleAlignmentType m_batchParticleAlignment;
 };

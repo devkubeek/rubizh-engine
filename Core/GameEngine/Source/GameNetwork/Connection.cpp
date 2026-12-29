@@ -29,7 +29,7 @@
 #include "GameNetwork/networkutil.h"
 #include "GameLogic/GameLogic.h"
 
-enum { MaxQuitFlushTime = 30000 }; // wait this many milliseconds at most to retry things before quitting
+enum { MaxQuitFlushTime = 4000 }; // wait this many milliseconds at most to retry things before quitting. UA build: was 30000; at the end of a match all leave at once, and nobody is left to answer the last one
 
 /**
  * The constructor.

@@ -444,6 +444,14 @@ void ParkingPlaceBehavior::releaseSpace(ObjectID id)
 }
 
 //-------------------------------------------------------------------------------------------------
+void ParkingPlaceBehavior::uaPassSpace(ObjectID from, ObjectID to)
+{
+	buildInfo();
+	if (ParkingPlaceInfo* ppi = findPPI(from))
+		ppi->m_objectInSpace = to;
+}
+
+//-------------------------------------------------------------------------------------------------
 Int ParkingPlaceBehavior::getRunwayIndex(ObjectID id)
 {
 	purgeDead();

@@ -64,9 +64,12 @@
 #include "GameClient/View.h"
 #include "GameClient/Water.h"
 
+#include "GameLogic/UABump.h"
+#include "GameLogic/UADoorway.h"
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/TerrainLogic.h"
 #include "W3DDevice/GameClient/TerrainTex.h"
+#include "WW3D2/dx8renderer.h"
 #include "W3DDevice/GameClient/W3DDynamicLight.h"
 #include "W3DDevice/GameClient/W3DScene.h"
 #include "W3DDevice/GameClient/W3DTerrainTracks.h"
@@ -1889,6 +1892,82 @@ Int BaseHeightMapRenderObjClass::initHeightData(Int x, Int y, WorldHeightMap *pM
 	return 0;
 }
 
+Int BaseHeightMapRenderObjClass::uaPropsFromSun(RenderInfoClass &rinfo, Int first, Int budget)
+{
+	return m_propBuffer ? m_propBuffer->drawPropsFromSun(rinfo, first, budget) : -1;
+}
+
+void BaseHeightMapRenderObjClass::uaMirror(RenderInfoClass &rinfo)
+{
+	if (m_propBuffer)
+		m_propBuffer->drawProps(rinfo);
+	TheDX8MeshRenderer.Flush();
+	ShaderClass::Invalidate();
+	Renderer::Invalidate_Cached_Render_States();
+	Renderer::Set_Transform(RenderTransform_World, Matrix3D(true));
+	Renderer::Set_Texture(0, nullptr);
+	Renderer::Set_Texture(1, nullptr);
+	if (m_bridgeBuffer)
+		m_bridgeBuffer->drawBridges(&rinfo.Camera, FALSE, nullptr);
+	ShaderClass::Invalidate();
+	Renderer::Invalidate_Cached_Render_States();
+	if (m_treeBuffer)
+	{
+		m_treeBuffer->setIsTerrain();
+		renderTrees(&rinfo.Camera);
+	}
+}
+
+void BaseHeightMapRenderObjClass::uaReportAim(Real x, Real y)
+{
+	if (m_treeBuffer)
+		m_treeBuffer->uaLoadAlso(x, y, UAREPORT_REACH * 0.8f);
+	if (m_roadBuffer)
+		m_roadBuffer->uaPatch(x, y, UAREPORT_REACH);
+	uaReportPlace(x, y);
+}
+
+void BaseHeightMapRenderObjClass::uaReportOver()
+{
+	if (m_treeBuffer)
+		m_treeBuffer->uaLoadAlso(0.0f, 0.0f, 0.0f);
+	if (m_roadBuffer)
+		m_roadBuffer->uaPatch(0.0f, 0.0f, 0.0f);
+}
+
+void BaseHeightMapRenderObjClass::uaReportThings(RenderInfoClass &rinfo)
+{
+	if (m_propBuffer)
+		m_propBuffer->drawProps(rinfo, TRUE);
+	TheDX8MeshRenderer.Flush();
+	ShaderClass::Invalidate();
+	Renderer::Invalidate_Cached_Render_States();
+	Renderer::Set_Transform(RenderTransform_World, Matrix3D(true));
+	Renderer::Set_Texture(0, nullptr);
+	Renderer::Set_Texture(1, nullptr);
+	if (m_bridgeBuffer)
+		m_bridgeBuffer->drawBridges(&rinfo.Camera, FALSE, nullptr);
+	ShaderClass::Invalidate();
+	Renderer::Invalidate_Cached_Render_States();
+}
+
+void BaseHeightMapRenderObjClass::uaReportTrees(const Vector3 &eye, const Vector3 &target, Real round)
+{
+	if (!m_treeBuffer)
+		return;
+	Renderer::Set_Material(m_vertexMaterialClass);
+	m_treeBuffer->uaKeepClear(eye, target, round);
+	m_treeBuffer->drawTreesFromSun(TRUE);
+}
+
+void BaseHeightMapRenderObjClass::uaTreesFromSun()
+{
+	if (m_treeBuffer)
+		m_treeBuffer->drawTreesFromSun();
+	if (m_bridgeBuffer)
+		m_bridgeBuffer->uaBridgesFromSun();
+}
+
 //=============================================================================
 // BaseHeightMapRenderObjClass::clearAllScorches
 //=============================================================================
@@ -1898,6 +1977,8 @@ void BaseHeightMapRenderObjClass::clearAllScorches()
 {
 	m_scorches->clearAllScorches();
 	m_staticScorches->clearAllScorches();
+	UABump_clear();
+	UADoorway_clear();
 }
 
 //=============================================================================
@@ -1908,6 +1989,7 @@ void BaseHeightMapRenderObjClass::clearAllScorches()
 void BaseHeightMapRenderObjClass::addScorch(Vector3 location, Real radius, Scorches type)
 {
 	m_scorches->addScorch(location, radius, type);
+	UABump_scorch(location.X, location.Y, radius, type);
 }
 
 //=============================================================================
@@ -1919,6 +2001,7 @@ void BaseHeightMapRenderObjClass::addScorch(Vector3 location, Real radius, Scorc
 void BaseHeightMapRenderObjClass::addStaticScorch(Vector3 location, Real radius, Scorches type)
 {
 	m_staticScorches->addScorch(location, radius, type);
+	UABump_scorch(location.X, location.Y, radius, type);
 }
 
 //=============================================================================
@@ -2241,6 +2324,10 @@ void BaseHeightMapRenderObjClass::staticLightingChanged()
 
 	if (m_roadBuffer)
 		m_roadBuffer->updateLighting();
+
+	// UA build: light made ahead for the ground (uaPrepareLight) takes the full update back, and the bridges kept the light of the night in the day
+	if (m_bridgeBuffer)
+		m_bridgeBuffer->doFullUpdate();
 
 }
 

@@ -369,7 +369,7 @@ static void gameTooltip(GameWindow *window,
 				if (const GeneralsX::AI::AIStrategyDescriptor *desc = GeneralsX::AI::findAIStrategyBySlotState(slot->getState()))
 				{
 					tooltip.concat(L'\n');
-					tooltip.concat(UnicodeString(desc->displayName));
+					tooltip.concat(UnicodeString(desc->displayName()));
 				}
 				break;
 			}

@@ -59,6 +59,19 @@ set(GAMEENGINEDEVICE_SRC
     Include/W3DDevice/GameClient/UAShaders.h
     Include/W3DDevice/GameClient/UAWater.h
     Include/W3DDevice/GameClient/UARain.h
+    Include/W3DDevice/GameClient/UAHall.h
+    Include/W3DDevice/GameClient/UAYard.h
+    Include/W3DDevice/GameClient/UATable.h
+    Include/W3DDevice/GameClient/UADog.h
+    Include/W3DDevice/GameClient/UAMetal.h
+    Include/W3DDevice/GameClient/UABloodDraw.h
+    Include/W3DDevice/GameClient/UADoll.h
+    Include/W3DDevice/GameClient/UALimbs.h
+    Include/W3DDevice/GameClient/UARuts.h
+    Include/W3DDevice/GameClient/UAMemoryList.h
+    Include/W3DDevice/GameClient/UAWarm.h
+    Include/W3DDevice/GameClient/UAGround.h
+    Include/W3DDevice/GameClient/UASmoke.h
 #    Include/W3DDevice/GameClient/W3DPoly.h
     Include/W3DDevice/GameClient/W3DProfilerFrameCapture.h
 #    Include/W3DDevice/GameClient/W3DProjectedShadow.h
@@ -177,6 +190,40 @@ set(GAMEENGINEDEVICE_SRC
     Source/W3DDevice/GameClient/Water/W3DWater.cpp
     Source/W3DDevice/GameClient/Water/UAWater.cpp
     Source/W3DDevice/GameClient/UARain.cpp
+    Source/W3DDevice/GameClient/UAEarth.cpp
+    Source/W3DDevice/GameClient/UARings.cpp
+    Source/W3DDevice/GameClient/UABloodDraw.cpp
+    Source/W3DDevice/GameClient/UALimbs.cpp
+    Source/W3DDevice/GameClient/UARuts.cpp
+    Source/W3DDevice/GameClient/UAWarm.cpp
+    Source/W3DDevice/GameClient/UAMemoryList.cpp
+    Source/W3DDevice/GameClient/UAGround.cpp
+    Source/W3DDevice/GameClient/UASmoke.cpp
+    Source/W3DDevice/GameClient/UASky.cpp
+    Source/W3DDevice/GameClient/UAEmbers.cpp
+    Source/W3DDevice/GameClient/UAFall.cpp
+    Source/W3DDevice/GameClient/UANoise.cpp
+    Source/W3DDevice/GameClient/UARadarSigns.cpp
+    Source/W3DDevice/GameClient/UAPaint.cpp
+    Source/W3DDevice/GameClient/UADiorama.cpp
+    Source/W3DDevice/GameClient/UAPortrait.cpp
+    Source/W3DDevice/GameClient/UAReportView.cpp
+    Source/W3DDevice/GameClient/UAAfterimage.cpp
+    Source/W3DDevice/GameClient/UARotors.cpp
+    Source/W3DDevice/GameClient/UATourniquetDraw.cpp
+    Source/W3DDevice/GameClient/UADroneGunDraw.cpp
+    Source/W3DDevice/GameClient/UADigDraw.cpp
+    Source/W3DDevice/GameClient/UABaseLife.cpp
+    Source/W3DDevice/GameClient/UASway.cpp
+    Source/W3DDevice/GameClient/UAStages.cpp
+    Source/W3DDevice/GameClient/UARunningGear.cpp
+    Source/W3DDevice/GameClient/UAHall.cpp
+    Source/W3DDevice/GameClient/UAYard.cpp
+    Source/W3DDevice/GameClient/UATable.cpp
+    Source/W3DDevice/GameClient/UADog.cpp
+    Source/W3DDevice/GameClient/UAMetal.cpp
+    Source/W3DDevice/GameClient/UAGrass.cpp
+    Source/W3DDevice/GameClient/UAFlags.cpp
     Source/W3DDevice/GameClient/Water/W3DWaterTracks.cpp
     Source/W3DDevice/GameClient/WorldHeightMap.cpp
 #    Source/W3DDevice/GameLogic/W3DGameLogic.cpp

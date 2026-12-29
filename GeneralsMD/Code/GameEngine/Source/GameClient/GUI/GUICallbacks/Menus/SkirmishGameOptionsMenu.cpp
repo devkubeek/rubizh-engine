@@ -41,6 +41,10 @@
 #include "Common/SkirmishPreferences.h"
 #include "Common/OptionPreferences.h"
 #include "GameLogic/GameLogic.h"
+#include "GameLogic/UASandbox.h"
+#include "GameClient/UAMissions.h"
+#include "GameClient/UAGuide.h"
+#include "GameClient/UASettings.h"
 #include "GameClient/AnimateWindowManager.h"
 #include "GameClient/ClientInstance.h"
 #include "GameClient/WindowLayout.h"
@@ -154,7 +158,7 @@ static Bool stillNeedsToSetOptions = FALSE;
 void skirmishUpdateSlotList();
 static void populateSkirmishBattleHonors();
 // GeneralsX @tweak felipebraz 20/06/2026 Change Skirmish speed limit to represent FPS limit (30..120)
-enum{ GREATER_NO_FPS_LIMIT = 120};
+enum{ GREATER_NO_FPS_LIMIT = UALIMIT_MAX };
 Bool doUpdateSlotList = TRUE;
 
 static Int getNextSelectablePlayer(Int start)
@@ -350,16 +354,8 @@ void SkirmishPreferences::setSuperweaponRestricted( Bool superweaponRestricted )
 static const char startingCashKey[] = "StartingCash";
 Money SkirmishPreferences::getStartingCash() const
 {
-  const_iterator it = find(startingCashKey);
-  if (it == end())
-  {
-    return TheMultiplayerSettings->getDefaultStartingMoney();
-  }
-
-  Money money;
-  money.deposit( strtoul( it->second.str(), nullptr, 10 ), FALSE, FALSE );
-
-  return money;
+  // UA build: every new match starts at the default sum, not at the one chosen last time
+  return TheMultiplayerSettings->getDefaultStartingMoney();
 }
 
 void SkirmishPreferences::setStartingCash( const Money & startingCash )
@@ -420,11 +416,6 @@ Bool SkirmishPreferences::write()
 
 	setSlotList();
 
-//	NameKeyType sliderGameSpeedID = TheNameKeyGenerator->nameToKey( "SkirmishGameOptionsMenu.wnd:SliderGameSpeed" );
-	GameWindow *sliderGameSpeed = TheWindowManager->winGetWindowFromId( parentSkirmishGameOptions, sliderGameSpeedID );
-	Int maxFPS = GadgetSliderGetPosition( sliderGameSpeed );
-	setInt("FPS", maxFPS);
-
 	return UserPreferences::write();
 }
 
@@ -478,6 +469,8 @@ void reallyDoStart()
 {
 	if (TheGameLogic->isInGame())
 		TheGameLogic->clearGameData(FALSE);
+	UASandbox_begins();
+	UAMission_begins();
 
 	//NameKeyType sliderGameSpeedID = TheNameKeyGenerator->nameToKey( "SkirmishGameOptionsMenu.wnd:SliderGameSpeed" );
 	GameWindow *sliderGameSpeed = TheWindowManager->winGetWindowFromId( parentSkirmishGameOptions, sliderGameSpeedID );
@@ -1320,6 +1313,7 @@ void updateSkirmishGameOptions()
 //-------------------------------------------------------------------------------------------------
 // UA build: quick start from the main menu: the Rubizh map, you and bot allies on the west, bots on the east
 Bool g_uaQuickStart = FALSE;
+Bool g_uaStartLast = FALSE;		// "Same as last time": the saved setup, started at once
 static Int uaAutoStartDelay = 0;
 
 static AsciiString uaFindRubizhMap()
@@ -1389,6 +1383,35 @@ static Bool uaSetupQuickStart( SkirmishPreferences &prefs )
 	return TRUE;
 }
 
+/// UA build: one player leads the West, an idle bot is the East; which armies they are does not matter, the troops of all may come
+static void uaSetupSandbox()
+{
+	Int ukraine = 0, russia = 0;
+	for (Int i = 0; i < ThePlayerTemplateStore->getPlayerTemplateCount(); ++i)
+	{
+		const AsciiString& name = ThePlayerTemplateStore->getNthPlayerTemplate(i)->getName();
+		if (name == "FactionGLAToxinGeneral")
+			ukraine = i;
+		else if (name == "FactionChinaTankGeneral")
+			russia = i;
+	}
+	for (Int i = 1; i < MAX_SLOTS; ++i)
+	{
+		GameSlot *slot = TheSkirmishGameInfo->getSlot(i);
+		if (slot && slot->getTeamNumber() == 1 && russia >= 0)
+		{
+			slot->setState(SLOT_EASY_AI);
+			slot->setPlayerTemplate(russia);
+			russia = -1;
+		}
+		else if (slot)
+			slot->setState(SLOT_CLOSED);
+	}
+	if (GameSlot *own = TheSkirmishGameInfo->getSlot(0))
+		own->setPlayerTemplate(ukraine);
+	TheSkirmishGameInfo->setSight(FALSE);
+}
+
 void SkirmishGameOptionsMenuInit( WindowLayout *layout, void *userData )
 {
 	if (TheGameEngine->getQuitting())
@@ -1444,7 +1467,16 @@ void SkirmishGameOptionsMenuInit( WindowLayout *layout, void *userData )
 		gSlot.setState(SLOT_EASY_AI);
 	TheSkirmishGameInfo->setSlot(1, gSlot);
 
-	ParseAsciiStringToGameInfo(TheSkirmishGameInfo, prefs.getSlotList());
+	const AsciiString slots = prefs.getSlotList();
+	ParseAsciiStringToGameInfo(TheSkirmishGameInfo, slots);
+	if (!strstr(slots.str(), "TV="))
+		TheSkirmishGameInfo->setSight(TRUE);		// UA build: saved before there was this switch
+	// UA build: nothing saved yet, a new player: three against three with easy bots on the other side
+	if (slots.isEmpty() && uaSetupQuickStart(prefs))
+		for (Int i = 0; i < MAX_SLOTS; ++i)
+			if (GameSlot *slot = TheSkirmishGameInfo->getSlot(i))
+				if (slot->isAI() && slot->getTeamNumber() == 1)
+					slot->setState(SLOT_EASY_AI);
 	TheSkirmishGameInfo->setSeed(GetTickCount());
 
 	UnsignedInt isPreorder = 0;
@@ -1478,7 +1510,9 @@ void SkirmishGameOptionsMenuInit( WindowLayout *layout, void *userData )
     GadgetStaticTextSetText(textEntryMapDisplay, prefMd->m_displayName);
   }
 
-	uaAutoStartDelay = 0;
+	uaAutoStartDelay = g_uaStartLast ? 10 : 0;
+	g_uaStartLast = FALSE;
+	const Int battle = UAGuide_takeBattle();
 	if (g_uaQuickStart)
 	{
 		g_uaQuickStart = FALSE;
@@ -1487,7 +1521,23 @@ void SkirmishGameOptionsMenuInit( WindowLayout *layout, void *userData )
 			const MapMetaData *qmd = TheMapCache->findMap(TheSkirmishGameInfo->getMap());
 			if (qmd)
 				GadgetStaticTextSetText(textEntryMapDisplay, qmd->m_displayName);
-			uaAutoStartDelay = 0;   // the setup stays open, filled in: the player checks it and presses Start
+			if (battle != 0)
+			{
+				// a mission of the guide: the enemies are easy
+				// and he leads Ukraine; in the first battle another army if he has already chosen one himself
+				GameSlot *own = TheSkirmishGameInfo->getSlot(0);
+				if (own && (own->getPlayerTemplate() == PLAYERTEMPLATE_RANDOM || battle != 1 + UAMISSION_FIRST))
+					for (Int i = 0; i < ThePlayerTemplateStore->getPlayerTemplateCount(); ++i)
+						if (ThePlayerTemplateStore->getNthPlayerTemplate(i)->getName() == "FactionGLAToxinGeneral")
+							own->setPlayerTemplate(i);
+				for (Int i = 0; i < MAX_SLOTS; ++i)
+					if (GameSlot *slot = TheSkirmishGameInfo->getSlot(i))
+						if (slot->isAI() && slot->getTeamNumber() == 1)
+							slot->setState(SLOT_EASY_AI);
+			}
+			if (UASandbox_wanted())
+				uaSetupSandbox();
+			uaAutoStartDelay = battle != 0 || UASandbox_wanted() ? 10 : 0;   // a battle of the guide starts by itself and is not saved as the last setup; else the setup stays open, filled in: the player checks it and presses Start
 		}
 	}
 
@@ -1499,8 +1549,9 @@ void SkirmishGameOptionsMenuInit( WindowLayout *layout, void *userData )
 //	NameKeyType sliderGameSpeedID = TheNameKeyGenerator->nameToKey( "SkirmishGameOptionsMenu.wnd:SliderGameSpeed" );
 	GameWindow *sliderGameSpeed = TheWindowManager->winGetWindowFromId( parentSkirmishGameOptions, sliderGameSpeedID );
 	// GeneralsX @tweak felipebraz 20/06/2026 Set up the skirmish slider to represent rendering FPS limit (30..120+)
-	GadgetSliderSetMinMax( sliderGameSpeed, 30, 121 );
-	Int sliderPos = max(30,min(121,prefs.getInt("FPS", TheGlobalData->m_framesPerSecondLimit)));
+	GadgetSliderSetMinMax( sliderGameSpeed, UALIMIT_MIN, UALIMIT_MAX + 1 );
+	// UA build: starts from the limit in the options, moving it counts for this match only
+	Int sliderPos = min<Int>(UALIMIT_MAX + 1, UASettings_frameLimit());
 	GadgetSliderSetPosition( sliderGameSpeed, sliderPos );
 	setFPSTextBox(sliderPos);
 	buttonStart->winSetText(TheGameText->fetch("GUI:Start"));

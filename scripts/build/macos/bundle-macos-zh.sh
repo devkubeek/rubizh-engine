@@ -222,9 +222,9 @@ cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key>
-    <string>GeneralsXZH</string>
+    <string>RUBIZH</string>
     <key>CFBundleDisplayName</key>
-    <string>GeneralsXZH</string>
+    <string>RUBIZH</string>
     <key>CFBundleIdentifier</key>
     <string>com.generalsx.generalsxzh</string>
     <key>CFBundleVersion</key>
@@ -241,6 +241,10 @@ cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
     <string>15.0</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Щоб грати з друзями в одній мережі напряму, без затримки через сервер. To play with friends in one network straight, without the delay of a server.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Щоб говорити з друзями в матчі, поки ви тримаєте клавішу. To speak to your friends in a match while you hold the key.</string>
 </dict>
 </plist>
 PLIST
@@ -371,7 +375,11 @@ fi
 
 # GeneralsX @feature felipebraz 26/09/2026 Bundle universal fonts into application resources.
 mkdir -p "${RESOURCES_DIR}/fonts"
-if [[ -d "${PROJECT_ROOT}/assets/fonts" ]]; then
+# UA build: RUBIZH has only letters of its own (Data/Fonts of the mod). The classic game needs these: UA_CLASSIC_FONTS=1
+if [[ "${UA_CLASSIC_FONTS:-0}" != 1 ]]; then
+    echo "  + No bundled fonts (UA_CLASSIC_FONTS=1 adds them)"
+    rm -f "${RESOURCES_DIR}/fonts/"{arial,arialbold,couriernew,timesnewroman,fa-brands-400}.ttf "${RESOURCES_DIR}/fonts/"LICENSE.{liberation,fontawesome}
+elif [[ -d "${PROJECT_ROOT}/assets/fonts" ]]; then
     echo "  + Bundled fonts"
     cp "${PROJECT_ROOT}/assets/fonts"/*.ttf "${RESOURCES_DIR}/fonts/"
     cp "${PROJECT_ROOT}/assets/fonts/LICENSE.liberation" "${RESOURCES_DIR}/fonts/"

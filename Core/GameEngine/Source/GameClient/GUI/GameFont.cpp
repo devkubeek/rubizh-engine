@@ -29,6 +29,7 @@
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#include "Common/FileSystem.h"
 #include "GameClient/GameFont.h"
 
 // PUBLIC DATA ////////////////////////////////////////////////////////////////////////////////////
@@ -188,6 +189,25 @@ GameFont *FontLibrary::getFont( AsciiString name, Int pointSize, Bool bold )
 	if (pointSize > FONT_POINT_SIZE_MAX)
 	{
 		pointSize = FONT_POINT_SIZE_MAX;
+	}
+
+	// UA build: Oswald and Inter are the only letters of the game. The rules, the windows and old code still ask for others: they get
+	// Inter. Signs of systems (Apple, Windows, Linux) live in a font of their own
+	static Bool s_own = FALSE;
+	s_own = s_own || (TheFileSystem && TheFileSystem->doesFileExist("Data\\Fonts\\UAInter.ttf"));
+	if (s_own && !name.startsWith("UA") && !name.startsWithNoCase("fa-") && !name.startsWithNoCase("Font Awesome") && !name.startsWithNoCase("FontAwesome"))
+	{
+		name = bold ? "UAInterBold" : "UAInter";
+		bold = FALSE;
+	}
+
+	static Int s_number = -1;		// the heavy letters of the sums over the battle, else the bold ones
+	if (name == "UANumber" && s_own)
+	{
+		if (s_number < 0)
+			s_number = TheFileSystem->doesFileExist("Data\\Fonts\\UANumber.ttf") ? 1 : 0;
+		if (!s_number)
+			name = "UAInterBold";
 	}
 
 	GameFont *font;

@@ -44,6 +44,8 @@ inline void dismiss()
 	}
 }
 
+inline void showSurface(const char *title, SDL_Surface *bmp);
+
 inline void show(const char *title, const char *bmpPath = "Install_Final.bmp")
 {
 	if (windowSlot() != nullptr || !bmpPath || bmpPath[0] == '\0')
@@ -58,13 +60,30 @@ inline void show(const char *title, const char *bmpPath = "Install_Final.bmp")
 		bmp = SDL_LoadBMP("install_final.bmp");
 	}
 #endif
+	showSurface(title, bmp);
+}
+
+/// UA build: a picture that is part of the program, so the files of the original game stay as they are
+inline void showPng(const char *title, const void *data, size_t size)
+{
+#if SDL_VERSION_ATLEAST(3, 4, 0)
+	if (windowSlot() == nullptr)
+	{
+		showSurface(title, SDL_LoadPNG_IO(SDL_IOFromConstMem(data, size), true));
+	}
+#endif
+}
+
+/// takes the surface over
+inline void showSurface(const char *title, SDL_Surface *bmp)
+{
 	if (bmp == nullptr)
 	{
 		return;
 	}
 
 	const Uint32 flags = SDL_WINDOW_BORDERLESS | SDL_WINDOW_HIDDEN | SDL_WINDOW_NOT_FOCUSABLE;
-	SDL_Window *win = SDL_CreateWindow(title ? title : "Command & Conquer Generals", bmp->w, bmp->h, flags);
+	SDL_Window *win = SDL_CreateWindow(title ? title : "RUBIZH", bmp->w, bmp->h, flags);
 	if (win == nullptr)
 	{
 		SDL_DestroySurface(bmp);

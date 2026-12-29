@@ -48,6 +48,9 @@
 #include "WWLib/multilist.h"
 #include "WW3D2/coltest.h"
 #include "WW3D2/inttest.h"
+#include "WW3D2/htree.h"
+#include <memory>
+#include <vector>
 
 
 class AABoxClass;
@@ -139,6 +142,9 @@ public:
 	void							Compute_Plane(int pidx,PlaneClass * set_plane) const;
 	const uint32 *				Get_Vertex_Shade_Index_Array(bool create = true)	{ return get_shade_indices(create); }
 	const uint16 *				Get_Vertex_Bone_Links()								{ return get_bone_links(); }
+	/// UA build: the soft vertices as they stand now: number, place, normal
+	template <class T> void	UA_Soft_Vertices(const HTreeClass * htree, T put);
+	void							UA_Ready_To_Bend(const HTreeClass * htree)	{ Get_Vertex_Normal_Array(); ua_soft(htree); }		///< what is made at the first use, before several threads read it
 	uint8 *						Get_Poly_Surface_Type_Array()						{ WWASSERT(PolySurfaceType); return PolySurfaceType->Get_Array(); }
 	uint8							Get_Poly_Surface_Type(int poly_index) const;
 
@@ -238,6 +244,13 @@ protected:
 	ShareBufferClass<uint16> *							VertexBoneLink;
 	ShareBufferClass<uint8> *							PolySurfaceType;
 
+	// UA build: vertices at the joints follow a second bone too, so that knees, elbows and the back bend instead of breaking. Drawing only.
+	// The file has the second bone and its share in the bytes of W3dVertInfStruct that were empty, files without it stay as they were.
+	struct UASoftVertex { int Vertex; uint16 Bone; float Share; Vector3 At, Normal; };		// At, Normal: the vertex as the second bone sees it
+	struct UASoftJoints { std::vector<UASoftVertex> List; bool Ready = false; };
+	std::shared_ptr<UASoftJoints>						UASoft;
+	const std::vector<UASoftVertex> *				ua_soft(const HTreeClass * htree);		// nullptr: none
+
 	Vector3													BoundBoxMin;
 	Vector3													BoundBoxMax;
 	Vector3													BoundSphereCenter;
@@ -249,6 +262,27 @@ protected:
 /*
 ** Inline functions for MeshGeometryClass
 */
+template <class T> void MeshGeometryClass::UA_Soft_Vertices(const HTreeClass * htree, T put)
+{
+	const std::vector<UASoftVertex> * soft = ua_soft(htree);
+	if (soft == nullptr)
+		return;
+	const Vector3 * from = Vertex->Get_Array(), * normals = Get_Vertex_Normal_Array();
+	const uint16 * bones = VertexBoneLink->Get_Array();
+	for (const UASoftVertex & s : *soft)
+	{
+		const Matrix3D & a = htree->Get_Transform(bones[s.Vertex]), & b = htree->Get_Transform(s.Bone);
+		Vector3 at0, at1, n0, n1;
+		Matrix3D::Transform_Vector(a, from[s.Vertex], &at0);
+		Matrix3D::Transform_Vector(b, s.At, &at1);
+		Matrix3D::Rotate_Vector(a, normals[s.Vertex], &n0);
+		Matrix3D::Rotate_Vector(b, s.Normal, &n1);
+		n0 += (n1 - n0) * s.Share;
+		n0.Normalize();
+		put(s.Vertex, at0 + (at1 - at0) * s.Share, n0);
+	}
+}
+
 inline TriIndex * MeshGeometryClass::get_polys()
 {
 	WWASSERT(Poly);

@@ -43,6 +43,13 @@ public:
 	Bool isUnused(); // True if it doesn't contain a bridge.
 	Bool isDestroyed() {return m_destroyed;} // True if it has been destroyed.
 	PathfindCell *getCell(Int x, Int y);
+	/// UA build: is there a cell of this layer not farther than so many cells away?
+	Bool uaIsNear(Int x, Int y, Int by) const { return m_layerCells != nullptr && x >= m_xOrigin - by && x < m_xOrigin + m_width + by && y >= m_yOrigin - by && y < m_yOrigin + m_height + by; }
+	/// UA build: a pontoon lies on the water, so it takes nothing from the ground beside it; a side that has not seen it finds no way over it
+	void uaSetPontoon() { m_uaPontoon = true; }
+	Bool uaIsPontoon() const { return m_uaPontoon; }
+	void uaSetSeen(Int side, Bool seen) { if (seen) m_uaSeen |= 1 << side; else m_uaSeen &= ~(1 << side); }
+	Bool uaIsHidden(Int side) const { return m_uaPontoon && !(m_uaSeen & (1 << side)); }
 	Int getZone() {return m_zone;}
 	void setZone(Int zone) {m_zone = zone;}
 	void applyZone(); // Propagates m_zone to all cells.
@@ -74,6 +81,8 @@ private:
 	Int m_zone;			// Whole bridge is in same zone.
 	Bridge *m_bridge; // Corresponding bridge in TerrainLogic.
 	Bool m_destroyed;
+	Bool m_uaPontoon;
+	UnsignedInt m_uaSeen;	// bits of the sides
 
 
 };

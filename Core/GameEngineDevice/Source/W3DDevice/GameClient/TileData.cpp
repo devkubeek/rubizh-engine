@@ -32,15 +32,27 @@
 
 
 //
-// TileData - no destructor.
-//
-
 //
 // TileData - create a new texture tile .
 //
-TileData::TileData()
+TileData::TileData() :
+	m_tileData(MSGNEW("TileData") UnsignedByte[DATA_LEN_BYTES]),
+	m_tileDataMip128(MSGNEW("TileData") UnsignedByte[TILE_PIXEL_EXTENT_MIP1*TILE_PIXEL_EXTENT_MIP1*TILE_BYTES_PER_PIXEL])
 {
 
+}
+
+TileData::~TileData()
+{
+	dropLarge();
+}
+
+void TileData::dropLarge()
+{
+	delete[] m_tileData;
+	m_tileData = nullptr;
+	delete[] m_tileDataMip128;
+	m_tileDataMip128 = nullptr;
 }
 
 // GeneralsX @feature mrkinglollipop 11/07/2026 Bumps this local mip-extent copy to match TileData.h's
@@ -57,8 +69,8 @@ TileData::TileData()
 
 Bool TileData::hasRGBDataForWidth(Int width)
 {
-	if (width == TILE_PIXEL_EXTENT) return(true);
-	if (width == TILE_PIXEL_EXTENT_MIP1) return(true);
+	if (width == TILE_PIXEL_EXTENT) return(m_tileData != nullptr);
+	if (width == TILE_PIXEL_EXTENT_MIP1) return(m_tileDataMip128 != nullptr);
 	if (width == TILE_PIXEL_EXTENT_MIP2) return(true);
 	if (width == TILE_PIXEL_EXTENT_MIP3) return(true);
 	if (width == TILE_PIXEL_EXTENT_MIP4) return(true);

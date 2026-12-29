@@ -12,6 +12,22 @@ void UAPause_toggleRequest();                                                   
 Bool UAPause_handleChat(const UnicodeString &text, const UnicodeString &playerName); ///< TRUE if the line was a pause command
 Bool UAPause_blocksFrame(UnsignedInt frame);                                         ///< TRUE while the network must hold this frame
 Bool UAPause_isActive();
+Bool UAPause_isResting();                                                             ///< the pause has been reached, everybody holds the same frame
+
+/// Somebody does not answer and the battle stands. His own computer waits by itself while its line is broken; his friends (or
+/// anybody else) hold his place with a pause. Five minutes at most, then the usual time-out runs out and a bot takes the army.
+enum { UAWAIT_MOST_MS = 5 * 60 * 1000 };
+// after its own line was broken a computer waits this long for the others before it counts them as gone
+enum { UALINE_BACK_MS = 30 * 1000 };
+Bool UAPause_waits(UnsignedInt sinceMs);                                              ///< TRUE = do not count him out yet; called while the battle stands
+void UAPause_waitOver(Bool out);                                                      ///< the battle goes on, or he is out: then a pause made for him goes too
+/// for a player who has come back and follows a friend's copy (UAReturn.h): his pauses are counted by everybody, so nothing is given back
+enum UAPauseCommand { UAPAUSE_NONE, UAPAUSE_STOP, UAPAUSE_PLAY };
+UAPauseCommand UAPause_command(const UnicodeString &text);
+UnicodeString UAPause_refit(const UnicodeString &text);                               ///< a pause asked for by him, at a frame that nobody has reached here
+void UAPause_used(const UnicodeString &playerName, Int &count, UnsignedInt &agoMs);   ///< pauses of a player in this match, time since the last one
+void UAPause_setUsed(Int count, UnsignedInt agoMs);                                   ///< the same for the player at this computer
+void UAPause_goesOn();                                                                ///< the others are past the pause
 void UAPause_localToggle();                                                           ///< F9 in a game without network: 3 s countdown, then pause or resume
 void UAPause_localUpdate();                                                           ///< runs the local countdowns, every client frame
 Bool UAPause_banner(UnicodeString &title, UnicodeString &sub);                       ///< TRUE while a pause banner should be on screen

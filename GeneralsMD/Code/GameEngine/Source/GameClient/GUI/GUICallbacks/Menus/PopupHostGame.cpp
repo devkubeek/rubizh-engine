@@ -333,7 +333,7 @@ void PopupHostGameInit( WindowLayout *layout, void *userData )
 		}
 		else
 		{
-			name.translate("Generals Online Lobby");
+			name.translate("RUBIZH");
 		}
 	}
 #else

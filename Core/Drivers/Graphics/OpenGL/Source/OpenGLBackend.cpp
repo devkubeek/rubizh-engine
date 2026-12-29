@@ -356,7 +356,7 @@ bool probeOpenGLSupport(char *reasonBuffer, size_t reasonSize)
 	SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
 
 	SDL_Window *probeWindow = SDL_CreateWindow(
-		"GeneralsX OpenGL Probe",
+		"RUBIZH OpenGL Probe",
 		64,
 		64,
 		SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);

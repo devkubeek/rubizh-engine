@@ -669,6 +669,7 @@ Bool AIGroup::friend_computeGroundPath( const Coord3D *pos, CommandSourceType cm
 	}
 	if (!closeEnough) return false;
 
+	TheAI->pathfinder()->uaSearchFor(m_memberList.empty() ? nullptr : m_memberList.front());	// UA build: a pontoon bridge only for those who know of it
 	m_groundPath = TheAI->pathfinder()->findGroundPath(&center, pos, PATH_DIAMETER_IN_CELLS, false);
 	return m_groundPath!=nullptr;
 

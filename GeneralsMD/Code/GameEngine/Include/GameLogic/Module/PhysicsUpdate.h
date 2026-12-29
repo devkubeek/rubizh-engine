@@ -203,6 +203,9 @@ public:
 
 	Bool getIsStunned() const { return getFlag(IS_STUNNED); }
 
+	void uaTakeOff(Real up);		///< UA build: leaves the ground with this speed, UAJump.h
+	Bool uaFlies() const { return getFlag(UA_FLIES); }
+
 	void setExtraBounciness(Real b) { m_extraBounciness = b; }
 	void setExtraFriction(Real b) { m_extraFriction = b; }
 
@@ -269,6 +272,7 @@ private:
 		IS_IN_FREEFALL									= 0x0200,
 		IS_IN_UPDATE										= 0x0400,
 		IS_STUNNED											= 0x0800, // Added in Zero Hour
+		UA_FLIES												= 0x1000, // UA build: thrown into the air by the ground, UAJump.h
 	};
 
 	/*

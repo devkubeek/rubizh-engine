@@ -56,6 +56,7 @@
 
 #include "GameClient/Drawable.h"	// For getPosition
 #include "GameClient/GameClient.h"	// For getDrawableByID
+#include "GameClient/UAVoice.h"
 
 
 //-------------------------------------------------------------------------------------------------
@@ -796,6 +797,9 @@ AsciiString AudioEventRTS::generateFilenameExtension( AudioType audioTypeToPlay 
 //-------------------------------------------------------------------------------------------------
 void AudioEventRTS::adjustForLocalization(AsciiString &strToAdjust)
 {
+	if (UAVoice_englishFile(&strToAdjust))	// UA build: the voice chosen in the settings
+		return;
+
 	const char *filename = getFileName(strToAdjust.str());
 
 	// try the localized version first so that we're guaranteed to get it

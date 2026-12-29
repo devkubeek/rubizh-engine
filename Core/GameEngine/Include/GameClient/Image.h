@@ -92,6 +92,8 @@ public:
 	UnsignedInt getStatus() const;								///< get status bits
 
 
+	void exchange( Image &other );								///< UA build: all but the names
+
 	// for parsing from INI
 	const FieldParse *getFieldParse() const { return m_imageFieldParseTable; }
 	static void parseImageCoords( INI* ini, void *instance, void *store, const void* /*userData*/ );
@@ -135,6 +137,9 @@ public:
 	const Image *findImageByName( const AsciiString& name ) const; ///< find image based on name
 	const Image *findImageByName( const char* name ) const; ///< find image based on name
 
+	/// UA build: the pictures with letters change what they show; pointers to them stay good
+	void setLanguage( Int language );
+
   /// adds the given image to the collection, transfers ownership to this object
   void addImage(Image *image);
 
@@ -149,6 +154,8 @@ public:
 
 protected:
   ImageMap m_imageMap;  ///< maps named keys to images
+  std::map<Int, ImageMap> m_twins;   ///< UA build: by language, twins under the key of the usual name; they belong to m_imageMap
+  std::vector<std::pair<Image *, Image *>> m_exchanged;  ///< UA build: usual ones and twins that have changed places
 };
 
 // INLINING ///////////////////////////////////////////////////////////////////////////////////////

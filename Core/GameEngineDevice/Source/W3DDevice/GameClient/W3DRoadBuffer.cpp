@@ -46,7 +46,9 @@
 //         Includes
 //-----------------------------------------------------------------------------
 
+#include <algorithm>
 #include "W3DDevice/GameClient/W3DRoadBuffer.h"
+#include "Common/UASpike.h"
 
 #include <WW3D2/assetmgr.h>
 #include <WW3D2/texture.h>
@@ -586,6 +588,7 @@ void W3DRoadBuffer::loadFloat4PtSection(RoadSegment *pRoad, Vector2 loc,
 	info.uOffset = uOffset;
 	info.vOffset = vOffset;
 	info.scale = uScale;
+	info.uaLength = pRoad->m_type == SEGMENT ? roadVector.Length() : 0.0f;
 	pRoad->SetRoadSegInfo(&info);
 
 
@@ -707,7 +710,8 @@ void W3DRoadBuffer::loadFloat4PtSection(RoadSegment *pRoad, Vector2 loc,
 				}
 				curVector.Set(curColumn.vtx[j].X - loc.X, curColumn.vtx[j].Y - loc.Y);
 				V = Vector2::Dot_Product(roadNormal, curVector);
-				U = Vector2::Dot_Product(roadVector, curVector);
+				// UA build: both sides of a mitred joint end on the same column of the picture
+				U = info.uaLength > 0.0f ? info.uaLength * curColumn.uIndex / (uCount-1) : Vector2::Dot_Product(roadVector, curVector);
 				Int diffuse = 0;
 			#ifdef RTS_DEBUG
 				//diffuse &= 0xFFFF00FF; // strip out green.
@@ -930,7 +934,7 @@ void W3DRoadBuffer::loadLit4PtSection(RoadSegment *pRoad, UnsignedShort *ib, Ver
 				}
 				curVector.Set(curColumn.vtx[j].X - info.loc.X, curColumn.vtx[j].Y - info.loc.Y);
 				V = Vector2::Dot_Product(info.roadNormal, curVector);
-				U = Vector2::Dot_Product(info.roadVector, curVector);
+				U = info.uaLength > 0.0f ? info.uaLength * curColumn.uIndex / (uCount-1) : Vector2::Dot_Product(info.roadVector, curVector);
 				Int diffuse = (255<<24)|TheTerrainRenderObject->getStaticDiffuse(curColumn.vtx[j].X/MAP_XY_FACTOR+0.5, curColumn.vtx[j].Y/MAP_XY_FACTOR+0.5);
 				Real shadeR, shadeG, shadeB;
 				shadeB = (diffuse & 0xFF)/255.0;
@@ -1134,6 +1138,50 @@ void W3DRoadBuffer::loadCurve(RoadSegment *pRoad, Vector2 loc1, Vector2 loc2, Re
 }
 
 //=============================================================================
+// W3DRoadBuffer::uaRunOn
+//=============================================================================
+/** UA build: our smooth roads are many short pieces. Each began the picture anew, so every joint was a
+straight edge across the road. Now a piece goes on where the one before it ended. */
+//=============================================================================
+void W3DRoadBuffer::uaRunOn()
+{
+	std::vector<Int> before(m_numRoads, -1);
+	for (Int i = 0; i < m_numRoads; i++) {
+		RoadSegment &road = m_roads[i];
+		road.m_uaStart = 0.0f;
+		if (road.m_type != SEGMENT || road.m_pt1.count != 1) {
+			continue;
+		}
+		for (Int j = 0; j < m_numRoads; j++) {
+			const RoadSegment &other = m_roads[j];
+			if (j != i && other.m_type == SEGMENT && other.m_uniqueID == road.m_uniqueID && other.m_pt2.loc == road.m_pt1.loc) {
+				before[i] = j;
+				break;
+			}
+		}
+	}
+	std::vector<Int> chain;
+	std::vector<Bool> done(m_numRoads, false);
+	for (Int i = 0; i < m_numRoads; i++) {
+		chain.clear();
+		Int at = i;
+		// back to a piece that is known or to the first one; a ring ends where it closes
+		while (at >= 0 && !done[at]) {
+			done[at] = true;
+			chain.push_back(at);
+			at = before[at];
+		}
+		for (Int k = (Int)chain.size() - 1; k >= 0; k--) {
+			const Int prev = before[chain[k]];
+			if (prev >= 0 && (k < (Int)chain.size() - 1 || prev == at)) {
+				const RoadSegment &p = m_roads[prev];
+				m_roads[chain[k]].m_uaStart = p.m_uaStart + (p.m_pt2.loc - p.m_pt1.loc).Length();
+			}
+		}
+	}
+}
+
+//=============================================================================
 // W3DRoadBuffer::preloadRoadSegment
 //=============================================================================
 /** Loads a road segment into the vertex buffer for drawing. */
@@ -1145,7 +1193,8 @@ void W3DRoadBuffer::preloadRoadSegment(RoadSegment *pRoad)
 	Vector2 roadNormal(-roadVector.Y, roadVector.X);
 //	Real roadLen = roadVector.Length();
 
-	Real uOffset = 0.0f;
+	Real uOffset = pRoad->m_uaStart / (pRoad->m_scale*4);
+	uOffset -= WWMath::Floor(uOffset);
 	Real vOffset = (85.0f/512.0f);
 
 	Real roadHeight = pRoad->m_widthInTexture*pRoad->m_scale/2.0f;
@@ -1225,6 +1274,7 @@ void W3DRoadBuffer::preloadRoadsInVertexAndIndexBuffers()
 //=============================================================================
 void W3DRoadBuffer::loadRoadsInVertexAndIndexBuffers()
 {
+	UASpike spike("roads");
 	if ( !m_initialized) {
 		return;
 	}
@@ -3094,6 +3144,7 @@ W3DRoadBuffer::W3DRoadBuffer()	:
 //=============================================================================
 void W3DRoadBuffer::freeRoadBuffers()
 {
+	uaPatch(0.0f, 0.0f, 0.0f);
 	delete[] m_roads;
 	m_roads = nullptr;
 
@@ -3165,8 +3216,90 @@ void W3DRoadBuffer::allocateRoadBuffers()
 //=============================================================================
 /** Removes all roads. */
 //=============================================================================
+void W3DRoadBuffer::uaPatch(Real x, Real y, Real radius)
+{
+	for (UAPatch &p : m_uaPatch) {
+		REF_PTR_RELEASE(p.vertices);
+		REF_PTR_RELEASE(p.indices);
+	}
+	m_uaPatch.clear();
+	if (radius <= 0.0f || !m_initialized || !m_roads || !m_roadTypes) {
+		return;
+	}
+	for (Int type = 0; type < m_maxRoadTypes; type++) {
+		if (m_roadTypes[type].getIB() == nullptr) {
+			continue;
+		}
+		std::vector<RoadSegment *> parts;
+		Int vertices = 0, indices = 0;
+		// the joins lie over the straight pieces, as in loadRoadsInVertexAndIndexBuffers
+		for (Int corner = SEGMENT; corner < NUM_JOINS; corner++) {
+			for (Int i = 0; i < m_numRoads; i++) {
+				RoadSegment &road = m_roads[i];
+				if (road.m_type != (TCorner)corner || road.m_uniqueID != m_roadTypes[type].getUniqueID() || road.GetNumIndex() < 3) {
+					continue;
+				}
+				const Real half = road.m_scale / 2 + radius;
+				if (min(road.m_pt1.loc.X, road.m_pt2.loc.X) > x + half || max(road.m_pt1.loc.X, road.m_pt2.loc.X) < x - half
+					|| min(road.m_pt1.loc.Y, road.m_pt2.loc.Y) > y + half || max(road.m_pt1.loc.Y, road.m_pt2.loc.Y) < y - half) {
+					continue;
+				}
+				if (vertices + road.GetNumVertex() > 65000 || indices + road.GetNumIndex() > 65000) {
+					continue;
+				}
+				parts.push_back(&road);
+				vertices += road.GetNumVertex();
+				indices += road.GetNumIndex();
+			}
+		}
+		if (parts.empty()) {
+			continue;
+		}
+		UAPatch p;
+		p.type = type;
+		p.vertices = NEW_REF(DX8VertexBufferClass, (DX8_FVF_XYZDUV1, vertices + 4, DX8VertexBufferClass::USAGE_DEFAULT));
+		p.indices = NEW_REF(DX8IndexBufferClass, (indices + 4, DX8IndexBufferClass::USAGE_DEFAULT));
+		p.vertexCount = p.indexCount = 0;
+		{
+			DX8IndexBufferClass::WriteLockClass lockIndices(p.indices, 0);
+			DX8VertexBufferClass::WriteLockClass lockVertices(p.vertices, 0);
+			VertexFormatXYZDUV1 *vb = (VertexFormatXYZDUV1 *)lockVertices.Get_Vertex_Array();
+			UnsignedShort *ib = lockIndices.Get_Index_Array();
+			for (RoadSegment *road : parts) {
+				const Int first = p.vertexCount;
+				p.vertexCount += road->GetVertices(vb + first, road->GetNumVertex());
+				p.indexCount += road->GetIndices(ib + p.indexCount, road->GetNumIndex(), first);
+			}
+		}
+		m_uaPatch.push_back(p);
+	}
+	RoadType *const types = m_roadTypes;
+	std::stable_sort(m_uaPatch.begin(), m_uaPatch.end(), [types](const UAPatch &a, const UAPatch &b) { return types[a.type].getStacking() < types[b.type].getStacking(); });
+}
+
+void W3DRoadBuffer::uaDrawPatch()
+{
+	const W3DShaderManager::ShaderTypes st = W3DShaderManager::ST_ROAD_BASE;
+	W3DShaderManager::setTexture(1, nullptr);
+	W3DShaderManager::setTexture(2, nullptr);
+	for (const UAPatch &p : m_uaPatch) {
+		if (p.indexCount < 3) {
+			continue;
+		}
+		m_roadTypes[p.type].applyTexture();
+		Renderer::Set_Index_Buffer(p.indices, 0);
+		Renderer::Set_Vertex_Buffer(p.vertices);
+		for (Int pass = 0; pass < W3DShaderManager::getShaderPasses(st); pass++) {
+			W3DShaderManager::setShader(st, pass);
+			Renderer::Draw_Triangles(0, p.indexCount / 3, 0, p.vertexCount);
+		}
+		W3DShaderManager::resetShader(st);
+	}
+}
+
 void W3DRoadBuffer::clearAllRoads()
 {
+	uaPatch(0.0f, 0.0f, 0.0f);
 	Int i;
 	if (m_roads)
 	for (i=0; i<m_numRoads; i++) {
@@ -3209,6 +3342,7 @@ void W3DRoadBuffer::loadRoads()
 	insertTeeIntersections();
 	insertCurveSegments();
 	insertCrossTypeJoins();
+	uaRunOn();
 	preloadRoadsInVertexAndIndexBuffers();
 	m_updateBuffers = true;
 	//ticks = ::GetTickCount() - ticks;

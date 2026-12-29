@@ -141,6 +141,8 @@ public:
   EvaMessage getEnemyDetectionEvaEvent() const { return getStealthUpdateModuleData()->m_enemyDetectionEvaEvent; }
   EvaMessage getOwnDetectionEvaEvent() const { return getStealthUpdateModuleData()->m_ownDetectionEvaEvent; }
 	Bool getOrderIdleEnemiesToAttackMeUponReveal() const { return getStealthUpdateModuleData()->m_orderIdleEnemiesToAttackMeUponReveal; }
+	Bool uaHiddenBy( ObjectStatusTypes status ) const { return getStealthUpdateModuleData()->m_requiredStatus.test(status); }		///< UA build: this status hides it
+	Bool uaShotReveals() const { return (getStealthUpdateModuleData()->m_stealthLevel & (STEALTH_NOT_WHILE_ATTACKING | STEALTH_NOT_WHILE_FIRING_WEAPON)) != 0; }
 	Object* calcStealthOwner(); //Is it me that can stealth or is it my rider?
 	Bool allowedToStealth( Object *stealthOwner ) const;
   void receiveGrant( Bool active = TRUE, UnsignedInt frames = 0 );

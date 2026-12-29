@@ -217,6 +217,7 @@ public:
 	virtual Real getHeightAboveGround() { return m_heightAboveGround; }
 	// GeneralsX @feature grege117 20/11/2026 Expose the active camera zoom limits for range-scaled input.
 	virtual Real getMaxHeightAboveGround() const { return m_maxHeightAboveGround; } ///< Maximum camera height above ground
+	virtual Real getUsualHeightAboveGround() const { return m_maxHeightAboveGround; } ///< UA build: where a match starts; the wheel may go higher on the Rubizh map
 	virtual Real getMinHeightAboveGround() const { return m_minHeightAboveGround; } ///< Minimum camera height above ground
 	virtual void setHeightAboveGround(Real z);
 	virtual void zoom( Real height ); ///< Zoom in/out, closer to the ground, limit to min, or farther away from the ground, limit to max
@@ -235,9 +236,11 @@ public:
 	Bool userSetZoom(Real z)                             { return doUserAction(&View::setZoom, z); }
 	Bool userSetZoomToDefault()                          { return doUserAction(&View::setZoomToDefault); }
 	Bool userSetFieldOfView(Real angle)                  { return doUserAction(&View::setFieldOfView, angle); }
-	Bool userLookAt(const Coord3D *o)                    { return doUserAction(&View::lookAt, o); }
+	Bool userLookAt(const Coord3D *o)                    { userLetGo(); return doUserAction(&View::lookAt, o); }
 	Bool userResetPivotToGround()                        { return doUserAction(&View::resetPivotToGround); }
-	Bool userScrollBy(const Coord2D *delta)              { return doUserAction(&View::scrollBy, delta); }
+	Bool userScrollBy(const Coord2D *delta)              { if (delta->x != 0.0f || delta->y != 0.0f) userLetGo(); return doUserAction(&View::scrollBy, delta); }
+	/// UA build: whoever moves the camera himself no longer follows anything
+	void userLetGo()                                     { if (getCameraLock() != INVALID_ID) userSetCameraLock(INVALID_ID); }
 	Bool userSetLocation(const ViewLocation *location)   { return doUserAction(&View::setLocation, location); }
 	Bool userSetCameraLock(ObjectID id)                  { return doUserAction(&View::setCameraLock, id); }
 	Bool userSetCameraLockDrawable(Drawable *drawable)   { return doUserAction(&View::setCameraLockDrawable, drawable); }

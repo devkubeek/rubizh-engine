@@ -34,6 +34,7 @@
 #include "Common/BuildAssistant.h"
 #include "Common/GlobalData.h"
 #include "Common/Player.h"
+#include "Common/PlayerList.h"
 #include "Common/ThingTemplate.h"
 #include "Common/GameAudio.h"
 #include "Common/ThingFactory.h"
@@ -46,6 +47,8 @@
 #include "GameClient/TerrainVisual.h"
 #include "GameLogic/AI.h"
 #include "GameLogic/ScriptEngine.h"
+#include "GameClient/UAHud.h"
+#include "GameLogic/UAGunField.h"
 #include "GameLogic/UATraffic.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/TerrainLogic.h"
@@ -56,6 +59,7 @@
 #include "GameLogic/Module/CreateModule.h"
 #include "GameLogic/Module/ProductionUpdate.h"
 #include "GameLogic/Module/ParkingPlaceBehavior.h"
+#include "GameLogic/UAGhost.h"
 
 // PUBLIC DATA ////////////////////////////////////////////////////////////////////////////////////
 BuildAssistant *TheBuildAssistant = nullptr;
@@ -252,6 +256,15 @@ void BuildAssistant::update()
 																										 TheGlobalData->m_sellPercentage );
 
 				player->getMoney()->deposit( sellValue, TRUE, FALSE );
+				// UA build: the sum rises over the empty plot. Only for the owner at this computer: nothing but the text may stand in this block
+				if( sellValue > 0 && player == ThePlayerList->getLocalPlayer() )
+				{
+					UnicodeString sum;
+					sum.format( L"+$%d", sellValue );
+					Coord3D over = *obj->getPosition();
+					over.z += 10.0f;
+					TheInGameUI->addFloatingText( sum, &over, GameMakeColor( 150, 225, 120, 255 ) );
+				}
 				// this money shouldn't be scored since it wasn't really "earned."
 //				player->getScoreKeeper()->addMoneyEarned( sellValue );
 
@@ -476,6 +489,7 @@ struct SampleBuildData
 {
 	Region3D mapRegion;
 	Bool terrainRestricted; ///< one of the terrain tiles prevents building
+	Bool onGunField;				///< UA build: the ground of the Rubizh map forbids building outside the bases; guns may stand on their fields
 	Real hiZ;								///< highest sample point used
 	Real loZ;								///< lowest sample point used
 };
@@ -494,7 +508,7 @@ static void checkSampleBuildLocation( const Coord3D *samplePoint, void *userData
 	{
 
 		// check for the restricts building flag
-		if( terrain->getRestrictConstruction() )
+		if( terrain->getRestrictConstruction() && !sampleData->onGunField )
 			sampleData->terrainRestricted = TRUE;
 
 	}
@@ -1026,25 +1040,32 @@ LegalBuildCode BuildAssistant::isLocationLegalToBuild( const Coord3D *worldPos,
 		}
 	}
 
+	Bool onGunField = FALSE;
 	// UA build: on the Rubizh map nothing may be built over a supply dock, a supply pile, a trench, an outpost or the
 	// headquarters. Docks do not collide with anything and the trenches are much wider than their collision box, so the
 	// ordinary overlap check lets a building stand right on them.
 	if (TheScriptEngine && TheScriptEngine->getCounter("RzA6Clock") != nullptr)
 	{
-		if (BitIsSet(options, TERRAIN_RESTRICTIONS) && UATraffic_onRoad(build, worldPos, angle))
+		if (BitIsSet(options, TERRAIN_RESTRICTIONS) && UATraffic_onRoad(build, worldPos, angle, player && player->getPlayerType() == PLAYER_COMPUTER))
 			return LBC_NO_CLEAR_PATH;
+		// guns out on the map: only on the fields of the own side, and only a few
+		const Player *whose = player ? player : builderObject ? builderObject->getControllingPlayer() : nullptr;
+		if (BitIsSet(options, TERRAIN_RESTRICTIONS) && whose && UATraffic_onPlot(whose, build, worldPos, angle))
+			return LBC_NO_CLEAR_PATH;
+		if (BitIsSet(options, TERRAIN_RESTRICTIONS) && whose && UAGunField_rules(build) && UAHud_side(whose) != 0
+			&& !UAGunField_home(worldPos->x, worldPos->y, UAHud_side(whose)))
+		{
+			if (UAGunField_check(build, *worldPos, whose) != UAGUN_FREE)
+				return LBC_RESTRICTED_TERRAIN;
+			onGunField = TRUE;
+		}
 		PartitionFilterAcceptByKindOf fs(MAKE_KINDOF_MASK(KINDOF_STRUCTURE), KINDOFMASK_NONE);
 		PartitionFilter *fsList[] = { &fs, nullptr };
 		ObjectIterator *around = ThePartitionManager->iterateObjectsInRange(worldPos, build->getTemplateGeometryInfo().getBoundingCircleRadius() + 160.0f, FROM_CENTER_2D, fsList);
 		MemoryPoolObjectHolder holdAround(around);
 		for (Object *it = around->first(); it; it = around->next())
 		{
-			const AsciiString &name = it->getTemplate()->getName();
-			Real border = 0.0f;
-			if (it->isKindOf(KINDOF_SUPPLY_SOURCE)) border = 15.0f;
-			else if (name == "UA_RubizhFort") border = 38.0f;
-			else if (name.startsWith("UA_RubizhGateFort")) border = 22.0f;
-			else if (name == "UA_RubizhPost" || name == "UA_RubizhHQ") border = 14.0f;
+			const Real border = UATraffic_border(it);
 			if (border == 0.0f)
 				continue;
 			GeometryInfo wide = it->getGeometryInfo();
@@ -1107,6 +1128,7 @@ LegalBuildCode BuildAssistant::isLocationLegalToBuild( const Coord3D *worldPos,
 		SampleBuildData sampleData;
 		TheTerrainLogic->getExtent( &sampleData.mapRegion );
 		sampleData.terrainRestricted = FALSE;
+		sampleData.onGunField = onGunField;
 		sampleData.hiZ = terrainExtent.lo.z;  // note we set hi point to lowest point
 		sampleData.loZ = terrainExtent.hi.z;  // note we set lo point to highest point
 
@@ -1131,7 +1153,7 @@ LegalBuildCode BuildAssistant::isLocationLegalToBuild( const Coord3D *worldPos,
 	}
 
 	// UA build: nor may a building close the last way to a part of the base
-	if (BitIsSet(options, TERRAIN_RESTRICTIONS) && UATraffic_shutsOff(build, worldPos, angle, player && player->getPlayerType() == PLAYER_COMPUTER && player->getMoney()->countMoney() < 9000))
+	if (BitIsSet(options, TERRAIN_RESTRICTIONS) && UATraffic_shutsOff(build, worldPos, angle, player && player->getPlayerType() == PLAYER_COMPUTER && (player->getMoney()->countMoney() < 9000 || TheGameLogic->getFrame() < 600 * LOGICFRAMES_PER_SECOND)))
 		return LBC_NO_CLEAR_PATH;
 
 	// we passed all the checks
@@ -1439,7 +1461,7 @@ CanMakeType BuildAssistant::canMakeUnit( Object *builder, const ThingTemplate *w
 
 	// make sure we have enough money to build this
 	Money *money = player->getMoney();
-	if( whatToBuild->calcCostToBuild( player ) > money->countMoney() )
+	if( UAGhost_cost( whatToBuild, player ) > money->countMoney() )
 		return CANMAKE_NO_MONEY;
 
 #if RTS_GENERALS && RETAIL_COMPATIBLE_CRC
@@ -1526,6 +1548,7 @@ void BuildAssistant::clearRemovableForConstruction( const ThingTemplate *whatToB
 
 	}
 	TheTerrainVisual->removeTreesAndPropsForConstruction(pos, whatToBuild->getTemplateGeometryInfo(), angle);
+	UASight_built(pos, whatToBuild->getTemplateGeometryInfo(), angle);	// UA build
 
 }
 

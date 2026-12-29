@@ -323,6 +323,7 @@ public:
 	void clearTeamFlags(); ///< Hack for dustin.
 	void clearFlag(const AsciiString &name); ///< Hack for dustin.
 
+	void uaFadeOnly() { if (m_fade != FADE_NONE) updateFades(); }		///< UA build: the sandbox runs no scripts, but the picture has to come up from black
 	TFade getFade() {return m_fade;}
 	Real	getFadeValue() {return m_curFadeValue;}
 
@@ -337,6 +338,9 @@ public:
 	const AttackPriorityInfo *getAttackInfo(const AsciiString& name);
 
 	const TCounter *getCounter(const AsciiString& counterName);
+	void uaEnableScript(const AsciiString& name, Bool on);	///< UA build: the engine takes over what a script of the map did
+	void uaSetFlag(const AsciiString& flagName, Bool on);	///< UA build: the engine decides something that the scripts asked before
+	void uaHoldTimer(const AsciiString& name, Int least);	///< UA build: a running timer never gets below this many frames
 	Bool uaGetFlag(const AsciiString& flagName) const;	///< UA build: read a script flag by name (FALSE when unknown)
 
 	void createNamedMapReveal(const AsciiString& revealName, const AsciiString& waypointName, Real radiusToReveal, const AsciiString& playerName);

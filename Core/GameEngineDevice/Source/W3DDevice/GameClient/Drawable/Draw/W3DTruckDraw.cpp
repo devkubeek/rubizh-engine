@@ -46,6 +46,7 @@
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/ScriptEngine.h"
+#include "GameLogic/UAMud.h"
 #include "W3DDevice/GameClient/W3DGameClient.h"
 #include "W3DDevice/GameClient/Module/W3DTruckDraw.h"
 
@@ -99,6 +100,7 @@ void W3DTruckDrawModuleData::buildFieldParse(MultiIniFieldParse& p)
 //-------------------------------------------------------------------------------------------------
 W3DTruckDraw::W3DTruckDraw( Thing *thing, const ModuleData* moduleData ) : W3DModelDraw( thing, moduleData ),
 m_effectsInitialized(false), m_wasAirborne(false), m_isPowersliding(false),
+m_wheelRadius(0), m_moreTires(0),
 m_frontWheelRotation(0), m_rearWheelRotation(0), m_midFrontWheelRotation(0), m_midRearWheelRotation(0),
 m_frontRightTireBone(0), m_frontLeftTireBone(0), m_rearLeftTireBone(0),m_rearRightTireBone(0),
 m_midFrontRightTireBone(0), m_midFrontLeftTireBone(0), m_midRearLeftTireBone(0),m_midRearRightTireBone(0),
@@ -310,7 +312,22 @@ void W3DTruckDraw::updateBones()
 		}
 	}
 
-	m_prevRenderObj = getRenderObject();
+	// UA build: the other wheels of the model, for example the seventh of a long tank.
+	RenderObjClass *robj = getRenderObject();
+	const Int named[] = { 0, m_frontLeftTireBone, m_frontRightTireBone, m_rearLeftTireBone, m_rearRightTireBone,
+		m_midFrontLeftTireBone, m_midFrontRightTireBone, m_midRearLeftTireBone, m_midRearRightTireBone,
+		m_midMidLeftTireBone, m_midMidRightTireBone };
+	m_moreTires = 0;
+	for (Int i = 1; i < robj->Get_Num_Bones() && m_moreTires < MAX_MORE_TIRES; ++i)
+	{
+		const char *boneName = robj->Get_Bone_Name(i);
+		if (boneName && _strnicmp(boneName, "TIRE", 4) == 0 && std::find(named, named + ARRAY_SIZE(named), i) == named + ARRAY_SIZE(named))
+			m_moreTireBone[m_moreTires++] = i;
+	}
+	m_wheelRadius = UAGear_wheelRadius(robj, m_rearLeftTireBone ? m_rearLeftTireBone : m_frontLeftTireBone);
+	m_tracks.collect(robj);
+
+	m_prevRenderObj = robj;
 	m_prevNumBones = m_prevRenderObj->Get_Num_Bones();
 }
 
@@ -385,6 +402,8 @@ void W3DTruckDraw::doDrawModule(const Matrix3D* transformMtx)
 	const Coord3D *vel = physics->getVelocity();
 	Real speed = physics->getVelocityMagnitude();
 
+	m_tracks.drive(obj);
+
 	const TWheelInfo *wheelInfo = getDrawable()->getWheelInfo();	// note, can return null!
 	AIUpdateInterface *ai = obj->getAI();
 	if (m_cabBone && wheelInfo) {
@@ -429,21 +448,24 @@ void W3DTruckDraw::doDrawModule(const Matrix3D* transformMtx)
 
 	if (m_frontLeftTireBone || m_rearLeftTireBone)
 	{
-		const Real rotationFactor = moduleData->m_rotationSpeedMultiplier;
-		Real powerslideRotationAddition = moduleData->m_powerslideRotationAddition * m_isPowersliding;
-
 		if (ai) {
 			Locomotor *loco = ai->getCurLocomotor();
 			if (loco) {
 				if (loco->isMovingBackwards()) {
 					speed = -speed; // rotate wheels backwards.  jba.
-					powerslideRotationAddition = -powerslideRotationAddition;
 				}
 			}
 		}
 
-		m_frontWheelRotation += rotationFactor*speed;
-		m_rearWheelRotation += rotationFactor*(speed + powerslideRotationAddition);
+		if (UAMud_spins(obj))
+			speed *= 3.5f;	// UA build: the wheels spin in the mud
+		// UA build: turned by the way driven and the radius of the wheel. The multiplier of the rules is only
+		// used where the model has no wheel of its own on the bone.
+		const Real way = UAGear_way(obj);
+		const Real step = m_wheelRadius > 0.0f ? UAGear_wheelStep(way, m_wheelRadius, UAMud_spins(obj))
+			: moduleData->m_rotationSpeedMultiplier * way;
+		m_frontWheelRotation += step;
+		m_rearWheelRotation += step;
 		m_frontWheelRotation = WWMath::Normalize_Angle(m_frontWheelRotation);
 		m_rearWheelRotation = WWMath::Normalize_Angle(m_rearWheelRotation);
 
@@ -532,6 +554,16 @@ void W3DTruckDraw::doDrawModule(const Matrix3D* transformMtx)
 			wheelXfrm.Adjust_Z_Translation(wheelInfo->m_rearRightHeightOffset);
 			getRenderObject()->Capture_Bone( m_midMidRightTireBone );
 			getRenderObject()->Control_Bone( m_midMidRightTireBone, wheelXfrm );
+		}
+		if (wheelInfo)
+		{
+			wheelXfrm.Make_Identity();
+			wheelXfrm.Rotate_Y(m_rearWheelRotation);
+			for (Int i = 0; i < m_moreTires; ++i)
+			{
+				getRenderObject()->Capture_Bone( m_moreTireBone[i] );
+				getRenderObject()->Control_Bone( m_moreTireBone[i], wheelXfrm );
+			}
 		}
 	}
 

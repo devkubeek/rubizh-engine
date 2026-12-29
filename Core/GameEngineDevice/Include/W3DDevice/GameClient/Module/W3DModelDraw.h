@@ -56,6 +56,7 @@ public:
 #include "Common/SparseMatchFinder.h"
 #include "GameClient/ParticleSys.h"
 #include "Common/STLTypedefs.h"
+#include "W3DDevice/GameClient/UAStages.h"
 
 // FORWARD REFERENCES /////////////////////////////////////////////////////////////////////////////
 class Thing;
@@ -297,6 +298,8 @@ public:
 #endif
 	Int																m_defaultState;
 	Int																m_projectileBoneFeedbackEnabledSlots;	///< Hide and show the launch bone geometries according to clip status adjustments.
+	Bool															m_uaVolleyLauncher = FALSE;	///< UA build: tubes shared by several weapons, filled one by one while the launcher lies down to reload
+	Real															m_uaReloadPitch = 0.0f;			///< UA build: pitch of a volley launcher while it reloads (picture only)
 	SimulationRateValue<Real>															m_initialRecoil;
 	Real															m_maxRecoil;
 	Real															m_recoilDamping;
@@ -438,6 +441,10 @@ public:
 
 	///@todo: I had to make this public because W3DDevice needs access for casting shadows -MW
 	RenderObjClass *getRenderObject() { return m_renderObject; }
+	/// UA build, for the living portrait: what the picture of this thing is made of at this moment
+	const ModelConditionInfo *uaState() const { return m_curState; }
+	RenderObjClass *uaCage() const { return m_uaCage; }
+	RenderObjClass *uaJammer() const { return m_uaJammer; }
 	virtual Bool updateBonesForClientParticleSystems() override;///< this will reposition particle systems on the fly ML
 
 	virtual void onDrawableBoundToObject() override;
@@ -477,6 +484,7 @@ private:
 		RecoilState			m_state;											///< what state this gun is in
 		Real						m_shift;											///< how far the gun barrel has recoiled
 		Real						m_recoilRate;									///< how fast the gun barrel is recoiling
+		Bool						m_quick;											///< UA build: fired again before it was home; not saved
 
 		WeaponRecoilInfo()
 		{
@@ -488,6 +496,7 @@ private:
 			m_state = IDLE;
 			m_shift = 0.0f;
 			m_recoilRate = 0.0f;
+			m_quick = FALSE;
 		}
 	};
 
@@ -515,8 +524,69 @@ private:
 	Bool													m_shadowEnabled;	///< cached state of shadow.  Used to determine if shadows should be enabled via options screen.
 	Bool													m_hasModelShadow;	///< this drawable's shape is being cast by the tree buffer, so it wants no decal of its own
 	RenderObjClass*								m_uaCage = nullptr;	///< UA build: the cage against drones over the turret
+	RenderObjClass*								m_uaJammer = nullptr;	///< UA build: the antennas of the jammer
+	RenderObjClass*								m_uaJammerUnder = nullptr;	///< UA build: the model for which its height was found
+	Int uaTurretBone();										///< UA build: of the first turret, 0 = none; looked up again only when the model changes
+	const RenderObjClass *m_uaTurretOf = nullptr;			///< the model and the state it was looked up in
+	const ModelConditionInfo *m_uaTurretIn = nullptr;
+	Int m_uaTurret = 0;
+	const RenderObjClass *m_uaCageOn = nullptr;				///< the same for the choice of the cage
+	const ModelConditionInfo *m_uaCageIn = nullptr;
+	Bool													m_uaJammerCage = FALSE;
+	Real													m_uaJammerUp = 0.0f;
+	Int														m_uaClip = 0;							///< UA build: how many clips he has begun, chooses the next variant
+	float													m_uaSpadeAt = 0.0f;		///< UA build: picture of his clip, last time
+	RenderObjClass*								m_uaSpade = nullptr;	///< UA build: the spade of a man who digs
+	Int														m_uaPose = 0;							///< UA build: UAPose + 1000 if he kneels, see UABlast.h
+	Real													m_uaRounds = 1.0f;				///< UA build: how many times the ground of its rule the clip of his run covers
+	Int														m_uaGait = 0;							///< UA build: how he runs, uaGaitOf
+	Real													m_uaLeanAt = -100.0f;			///< UA build: time, speed and pull of the point that follows him, see uaLean
+	Vector2												m_uaLeanV = Vector2(0.0f, 0.0f);
+	Vector2												m_uaLeanA = Vector2(0.0f, 0.0f);
+	void													uaLean(Matrix3D& mtx);
+	Real													m_uaYaw = 0.0f;						///< UA build: where he looks in the picture, see uaTurn
+	Real													m_uaYawAt = -100.0f;
+	void													uaTurn(Matrix3D& mtx);
+	Vector2												m_uaSlope = Vector2(0.0f, 0.0f);		///< UA build: rise of the ground under him, softened
+	Real													m_uaBodyAt = -100.0f;			///< UA build: when, with what and how far his arms do something of their own, see uaBody
+	Int														m_uaArms = 0;							///< 0 nothing, 1 aims, 2 changes the magazine
+	Real													m_uaArmsSince = 0.0f;
+	Real													m_uaArmsShare = 0.0f;
+	UnsignedInt										m_uaLoadedFor = 0;				///< the shot after which he changed it last
+	void													uaBody(const Matrix3D& upright, Bool limbs);
+	Int														m_uaPost = 0;							///< UA build: 0 = his ordinary idle clips, 1 = digs, 2 = stands in his trench
+	Int														m_uaTubesShown = -1;	///< UA build: covers of a volley launcher in the picture now, -1 = not set yet
+	Int m_uaSecondMan = -1;				///< UA build: 1 = this scout is the other man of the pair, -1 = not chosen yet
+	Real													uaUpdateVolley();
 	void													uaUpdateCage();
+	void													uaUpdateStages();
+	void													uaUpdateRotors();
+	void													uaUpdateBaseLife();
+	void													uaRock( Matrix3D& place );
+	void													uaUpdateWhips();
+	void													uaShotRocks( Int fxBone );
+	struct UASway									*m_uaSway = nullptr;			///< UA build: see UASway.h
+	UnsignedInt										m_uaSwayAt = 0;						///< of the last picture, milliseconds
+	UnsignedInt										m_uaSwayFrame = 0;				///< of the logic, when the speed was looked at
+	UnsignedInt										m_uaSwayShot = 0;					///< of the logic, last shot
+	Real													m_uaSwaySeconds = 0.0f;
+	Int														m_uaRiders = -1;		///< men inside at the last look
+	UnsignedInt										m_uaDoorsShut = 0;	///< when the doors begin to close
+	UnsignedInt										m_uaRecoilAt = 0;		///< when the barrels were moved last
+	Vector3												m_uaSwaySpeed = Vector3(0, 0, 0), m_uaSwayPush = Vector3(0, 0, 0);
+	Vector3												m_uaSwayGround = Vector3(0, 0, 0), m_uaSwayGoes = Vector3(0, 0, 0);		///< pitch, roll, height of what it stands on, and how fast they change
+	UAStages											m_uaStages;							///< UA build: building in stages and its crane
+	Bool													m_uaSaleDust = TRUE;			///< UA build: a sold building has its cloud of dust still before it
+	struct UARotors								*m_uaRotors = nullptr;		///< UA build: see UARotors.h
+	UnsignedInt										m_uaRotorsAt = 0;					///< of the last picture, milliseconds
+	Real													m_uaRotorsIdle = 0.0f;		///< seconds it has been standing on the ground
+	struct UABaseLife							*m_uaBaseLife = nullptr;	///< UA build: see UABaseLife.h
+	UnsignedInt										m_uaBaseLifeAt = 0;				///< of the last picture, milliseconds
 	void													uaDropCage();
+	void													uaUpdateJammer();
+	void													uaUpdateSpade();
+	void													uaDropJammer();
+	Real													uaRoofAt( const Vector3& offset, Real spread, Real otherwise ) const;
 	RenderObjClass*								m_renderObject;										///< W3D Render object for this drawable
 	Shadow*												m_shadow;													///< Updates/Renders shadows of this object
 	Shadow*												m_terrainDecal;

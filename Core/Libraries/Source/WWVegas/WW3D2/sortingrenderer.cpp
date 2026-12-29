@@ -37,6 +37,7 @@
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #include "sortingrenderer.h"
+#include "dx8renderer.h"
 #include "dx8vertexbuffer.h"
 #include "dx8indexbuffer.h"
 #include "dx8wrapper.h"
@@ -49,9 +50,13 @@
 #include <Utility/cmath_adapter.h>
 #include <algorithm>
 #include <list>
+#include <cstdint>
+#include <vector>
 
 
 bool SortingRendererClass::_EnableTriangleDraw=true;
+bool SortingRendererClass::_KeepCover=false;
+unsigned long SortingRendererClass::_GlowShader=0;
 static unsigned DEFAULT_SORTING_POLY_COUNT = 16384;	// (count * 3) must be less than 65536
 static unsigned DEFAULT_SORTING_VERTEX_COUNT = 32768;	// count must be less than 65536
 
@@ -158,7 +163,7 @@ public:
 	RenderStateStruct sorting_state;
 
 	Vector3 transformed_center;
-	unsigned short start_index;			// First index used in the ib
+	unsigned start_index;			// First index used in the ib
 	unsigned short polygon_count;			// Polygon count to process (3 indices = one polygon)
 	unsigned short min_vertex_index;		// First index used in the vb
 	unsigned short vertex_count;			// Number of vertices used in vb
@@ -209,7 +214,7 @@ static TempIndexStruct* Get_Temp_Index_Array(unsigned count)
 
 void SortingRendererClass::Insert_Triangles(
 	const SphereClass& bounding_sphere,
-	unsigned short start_index,
+	unsigned start_index,
 	unsigned short polygon_count,
 	unsigned short min_vertex_index,
 	unsigned short vertex_count)
@@ -285,7 +290,7 @@ void SortingRendererClass::Insert_Triangles(
 // ----------------------------------------------------------------------------
 
 void SortingRendererClass::Insert_Triangles(
-	unsigned short start_index,
+	unsigned start_index,
 	unsigned short polygon_count,
 	unsigned short min_vertex_index,
 	unsigned short vertex_count)
@@ -435,6 +440,146 @@ static void Apply_Render_State(RenderStateStruct& render_state)
 }
 
 // ----------------------------------------------------------------------------
+// UA build: fire and smoke lie between one another in the depth, so nearly every triangle or two used to be a drawing call of
+// its own: 2700 of 11700 triangles in a large battle, and only three kinds of picture. What does not touch on the screen may be
+// drawn in any order, and light that is only added may change places with other such light. So a triangle joins an earlier call
+// of its kind if nothing that was drawn since then lies below it. Not one point of the picture changes.
+
+namespace
+{
+	enum { GATHER_WIDE = 64, GATHER_HIGH = 36, GATHER_BACK = 32 };	// squares of the screen; how many calls back it looks
+
+	struct GatherCorner { float x, y; };							// in squares; x < -1e8: at or behind the eye
+
+	struct GatherCall
+	{
+		unsigned kind, first, last;
+		int top, bottom;
+		uint64_t covered[GATHER_HIGH];
+	};
+
+	std::vector<GatherCorner> gather_corners;
+	std::vector<unsigned> gather_kinds;		// of every node
+	std::vector<unsigned> gather_nodes;		// the first node of every kind
+	std::vector<unsigned char> gather_glows;	// of every kind: only adds light
+	std::vector<GatherCall> gather_calls;
+	std::vector<unsigned> gather_next;
+	std::vector<TempIndexStruct> gather_sorted;
+
+	void Gather_Kinds()
+	{
+		gather_kinds.resize(overlapping_node_count);
+		gather_nodes.clear();
+		gather_glows.clear();
+		for (unsigned node = 0; node < overlapping_node_count; ++node)
+		{
+			const RenderStateStruct &state = overlapping_nodes[node]->sorting_state;
+			unsigned kind = 0;
+			while (kind < gather_nodes.size() && !Same_Render_State(overlapping_nodes[gather_nodes[kind]]->sorting_state, state))
+				++kind;
+			if (kind == gather_nodes.size())
+			{
+				gather_nodes.push_back(node);
+				const ShaderClass &shader = state.shader;
+				gather_glows.push_back(shader.Get_Src_Blend_Func() == ShaderClass::SRCBLEND_ONE && shader.Get_Dst_Blend_Func() == ShaderClass::DSTBLEND_ONE
+					&& shader.Get_Depth_Mask() == ShaderClass::DEPTH_WRITE_DISABLE);
+			}
+			gather_kinds[node] = kind;
+		}
+	}
+
+	/// where the corners of a node lie on the screen
+	void Gather_Corners(const Matrix4x4 &to_eye, const Matrix4x4 &projection, const VertexFormatXYZNDUV2 *from, unsigned count, GatherCorner *to)
+	{
+		const Matrix4x4 m = projection * to_eye;
+		for (unsigned i = 0; i < count; ++i)
+		{
+			const float x = from[i].x, y = from[i].y, z = from[i].z;
+			const float w = m[3][0] * x + m[3][1] * y + m[3][2] * z + m[3][3];
+			if (!(w > 0.01f))
+			{
+				to[i].x = to[i].y = -1.0e9f;
+				continue;
+			}
+			to[i].x = ((m[0][0] * x + m[0][1] * y + m[0][2] * z + m[0][3]) / w * 0.5f + 0.5f) * GATHER_WIDE;
+			to[i].y = ((m[1][0] * x + m[1][1] * y + m[1][2] * z + m[1][3]) / w * 0.5f + 0.5f) * GATHER_HIGH;
+		}
+	}
+
+	int Gather_Square(float at, int squares)
+	{
+		return at <= 0.0f ? 0 : at >= squares - 1.0f ? squares - 1 : (int)at;
+	}
+
+	void Gather(TempIndexStruct *all, unsigned count)
+	{
+		const unsigned NONE = 0xffffffffu;
+		gather_calls.clear();
+		gather_next.assign(count, NONE);
+		for (unsigned t = 0; t < count; ++t)
+		{
+			const unsigned kind = gather_kinds[all[t].idx];
+			const GatherCorner &a = gather_corners[all[t].tri.i], &b = gather_corners[all[t].tri.j], &c = gather_corners[all[t].tri.k];
+			int left = 0, right = GATHER_WIDE - 1, top = 0, bottom = GATHER_HIGH - 1;
+			if (a.x > -1.0e8f && b.x > -1.0e8f && c.x > -1.0e8f)
+			{
+				const float EDGE = 0.05f;		// a point or two at 2560 wide: rounding must not matter
+				left = Gather_Square(min(a.x, min(b.x, c.x)) - EDGE, GATHER_WIDE);
+				right = Gather_Square(max(a.x, max(b.x, c.x)) + EDGE, GATHER_WIDE);
+				top = Gather_Square(min(a.y, min(b.y, c.y)) - EDGE, GATHER_HIGH);
+				bottom = Gather_Square(max(a.y, max(b.y, c.y)) + EDGE, GATHER_HIGH);
+			}
+			const uint64_t row = (~(uint64_t)0 >> (GATHER_WIDE - 1 - (right - left))) << left;
+
+			unsigned join = NONE;
+			const unsigned calls = (unsigned)gather_calls.size();
+			const unsigned back = calls > GATHER_BACK ? calls - GATHER_BACK : 0;
+			for (unsigned at = calls; at-- > back;)
+			{
+				const GatherCall &call = gather_calls[at];
+				if (call.kind == kind)
+				{
+					join = at;
+					break;
+				}
+				if (gather_glows[kind] && gather_glows[call.kind])
+					continue;
+				bool touches = false;
+				for (int y = max(top, call.top); y <= min(bottom, call.bottom); ++y)
+					touches |= (call.covered[y] & row) != 0;
+				if (touches)
+					break;
+			}
+			if (join == NONE)
+			{
+				join = calls;
+				gather_calls.emplace_back();
+				GatherCall &call = gather_calls.back();
+				call.kind = kind;
+				call.first = t;
+				call.top = top;
+				call.bottom = bottom;
+				memset(call.covered, 0, sizeof(call.covered));
+			}
+			else
+				gather_next[gather_calls[join].last] = t;
+			GatherCall &call = gather_calls[join];
+			call.last = t;
+			call.top = min(call.top, top);
+			call.bottom = max(call.bottom, bottom);
+			for (int y = top; y <= bottom; ++y)
+				call.covered[y] |= row;
+		}
+
+		gather_sorted.assign(all, all + count);
+		unsigned to = 0;
+		for (const GatherCall &call : gather_calls)
+			for (unsigned t = call.first; t != NONE; t = gather_next[t])
+				all[to++] = gather_sorted[t];
+	}
+}
+
+// ----------------------------------------------------------------------------
 
 void SortingRendererClass::Flush_Sorting_Pool()
 {
@@ -455,6 +600,13 @@ void SortingRendererClass::Flush_Sorting_Pool()
 	{
 		DynamicVBAccessClass::WriteLockClass lock(&dyn_vb_access);
 		VertexFormatXYZNDUV2* dest_verts=(VertexFormatXYZNDUV2 *)lock.Get_Formatted_Vertex_Array();
+
+		const bool gather = UA_Gather;
+		Matrix4x4 projection;
+		if (gather) {
+			Renderer::Get_Transform(RenderTransform_Projection, projection);
+			gather_corners.resize(overlapping_vertex_count);
+		}
 
 		unsigned polygon_array_offset=0;
 		unsigned vertex_array_offset=0;
@@ -477,6 +629,10 @@ void SortingRendererClass::Flush_Sorting_Pool()
 
 			// GeneralsX @bugfix Mr. Meeseeks 15/11/2026 RenderStateStruct stores world/view as transposed Matrix4x4
 			const Matrix4x4 mtx=state->sorting_state.view.Transpose()*state->sorting_state.world.Transpose();
+
+			if (gather) {
+				Gather_Corners(mtx, projection, src_verts, state->vertex_count, gather_corners.data() + vertex_array_offset);
+			}
 
 			unsigned short* indices=nullptr;
 			SortingIndexBufferClass* index_buffer=static_cast<SortingIndexBufferClass*>(state->sorting_state.index_buffer);
@@ -531,6 +687,24 @@ void SortingRendererClass::Flush_Sorting_Pool()
 												mtx[2][2]*(v1->z + v2->z + v3->z))/3.0f + mtx[2][3];
 					DEBUG_ASSERTCRASH((! std::isnan(tis_ptr->z) && std::isfinite(tis_ptr->z)), ("Triangle has invalid center"));
 				}
+				// UA build: a small thing keeps together (the propellers of a drone). Its triangles used to mix with those of the smoke
+				// and of the drone beside it, and every change between two things is a drawing call: 160 drones made two thousand.
+				// It still stands in the right place among the others, and its own triangles in their order.
+				const float SMALL_THING = 14.0f;
+				TempIndexStruct *own = tis + polygon_array_offset;
+				if (UASkins::Keep && state->polygon_count > 1) {
+					float nearest = own[0].z, farthest = own[0].z;
+					for (int i=1;i<state->polygon_count;++i) {
+						nearest = min(nearest, own[i].z);
+						farthest = max(farthest, own[i].z);
+					}
+					if (farthest - nearest < SMALL_THING) {
+						const float middle = (nearest + farthest) * 0.5f;
+						for (int i=0;i<state->polygon_count;++i) {
+							own[i].z = middle + (own[i].z - middle) * 0.02f;
+						}
+					}
+				}
 			}
 
 			polygon_array_offset+=state->polygon_count;
@@ -539,6 +713,10 @@ void SortingRendererClass::Flush_Sorting_Pool()
 	}
 
 	Sort(tis, tis + overlapping_polygon_count);
+
+	Gather_Kinds();
+	if (UA_Gather)
+		Gather(tis, overlapping_polygon_count);
 
 	// TheSuperHackers @fix stephanmeesters 10/06/2026
 	// Split rendering into chunks to prevent a crash when exceeding the 16-bit index buffer limit.
@@ -578,17 +756,33 @@ void SortingRendererClass::Flush_Sorting_Pool()
 			unsigned end;
 			for (end = start + 1; end < chunkEnd; ++end)
 			{
-				SortingNodeStruct* node = overlapping_nodes[tis[end].idx];
-				if (node != start_node && !Same_Render_State(start_node->sorting_state, node->sorting_state))
+				if (gather_kinds[tis[end].idx] != gather_kinds[tis[start].idx])
 				{
 					break;
 				}
 			}
 
 			Apply_Render_State(start_node->sorting_state);
+			if (_KeepCover)
+			{
+				// what glows is only added to the picture: the brighter it is, the less is left of what lies below.
+				// Its pictures have no alpha, so a small shader puts the brightness there.
+				const ShaderClass& shader = start_node->sorting_state.shader;
+				const bool covers = shader.Get_Dst_Blend_Func() == ShaderClass::DSTBLEND_ONE_MINUS_SRC_ALPHA;
+				const bool glows = _GlowShader != 0
+					&& shader.Get_Src_Blend_Func() == ShaderClass::SRCBLEND_ONE && shader.Get_Dst_Blend_Func() == ShaderClass::DSTBLEND_ONE
+					&& shader.Get_Primary_Gradient() == ShaderClass::GRADIENT_MODULATE && shader.Get_Texturing() == ShaderClass::TEXTURING_ENABLE
+					&& shader.Get_Secondary_Gradient() == ShaderClass::SECONDARY_GRADIENT_DISABLE && shader.Get_Alpha_Test() == ShaderClass::ALPHATEST_DISABLE
+					&& start_node->sorting_state.Textures[0] != nullptr && start_node->sorting_state.Textures[1] == nullptr;
+				DX8Wrapper::Set_DX8_Render_State(D3DRS_COLORWRITEENABLE, covers || glows ? 0xF : 0x7);
+				DX8Wrapper::Set_Pixel_Shader(glows ? _GlowShader : 0);
+			}
+			++UA_Calls;
 			Renderer::Draw_Triangles((start - chunkOffset) * 3, end - start, 0, overlapping_vertex_count);
 			start = end;
 		}
+		if (_KeepCover)
+			DX8Wrapper::Set_Pixel_Shader(0);
 
 		chunkOffset += chunkCount;
 	}
@@ -646,6 +840,8 @@ void SortingRendererClass::Flush()
 	DX8Wrapper::_Enable_Triangle_Draw(_EnableTriangleDraw);
 	Flush_Sorting_Pool();
 	DX8Wrapper::_Enable_Triangle_Draw(old_enable);
+	if (_KeepCover)
+		DX8Wrapper::Set_DX8_Render_State(D3DRS_COLORWRITEENABLE, 0x7);
 
 	Renderer::Set_Index_Buffer(nullptr,0);
 	Renderer::Set_Vertex_Buffer(nullptr);

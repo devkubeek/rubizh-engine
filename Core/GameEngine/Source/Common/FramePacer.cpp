@@ -19,6 +19,8 @@
 
 #include "Common/FramePacer.h"
 
+#include "GameClient/UACamera.h"
+#include "GameClient/UASettings.h"
 #include "GameClient/View.h"
 
 #include "GameLogic/GameLogic.h"
@@ -54,6 +56,7 @@ void prepareSimulationRateForGame(Int rate)
 }
 
 FramePacer* TheFramePacer = nullptr;
+Real FramePacer::UA_Step = 0.0f;
 
 FramePacer::FramePacer()
 {
@@ -90,24 +93,33 @@ void FramePacer::update()
 	m_updateTime = m_frameRateLimit.wait(RenderFpsPreset::UncappedFpsValue);
 #else
 	const UnsignedInt maxFps = getActualFramesPerSecondLimit();
-	m_updateTime = m_frameRateLimit.wait(maxFps);
+	// UA build: a limit as high as the rate of the screen and the screen itself would both hold the pictures back, slip against each other
+	// and lose a picture every few seconds. So the screen decides, the limit lies a little above.
+	m_updateTime = m_frameRateLimit.wait(maxFps < 1000 && UASettings_vsync() ? maxFps + maxFps / 50 + 1 : maxFps);
 #endif
+	if (UA_Step > 0.0f)
+		m_updateTime = UA_Step;
+	UACamera::tick(m_updateTime);
 
 	if (TheGameLogic != nullptr)
 	{
 		// Set or advance the logic frame phase by the render step that the next update will draw.
 		// It is capped at a whole logic frame, because the render steps in between can add up to more than one.
 		// Consumers are expected to interpolate towards the next logic frame and not extrapolate past it.
-		const Real timeScale = getActualLogicTimeScaleOverFpsRatio();
+		// UA build: on the even clock of the camera, or troops would tremble against the ground; and what the last picture was
+		// too far for one step belongs to the next.
+		const Real timeScale = UA_Step > 0.0f ? getActualLogicTimeScaleOverFpsRatio() : min(1.0f, (Real)getActualLogicTimeScaleFps() * UACamera::frameTime());
 
 		if (TheGameLogic->hasUpdated())
 		{
-			m_logicFramePhase = min(1.0f, timeScale);
+			m_uaPhase = timeScale + clamp(0.0f, m_uaPhase - 1.0f, 0.5f * timeScale);
 		}
 		else
 		{
-			m_logicFramePhase = min(1.0f, m_logicFramePhase + timeScale);
+			m_uaPhase += timeScale;
 		}
+		m_uaPhase = min(2.0f, m_uaPhase);
+		m_logicFramePhase = min(1.0f, m_uaPhase);
 	}
 }
 

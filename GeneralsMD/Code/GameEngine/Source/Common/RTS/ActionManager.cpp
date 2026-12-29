@@ -63,9 +63,11 @@
 #include "GameLogic/Module/SpecialAbilityUpdate.h"
 #include "GameLogic/Weapon.h"
 #include "GameLogic/UABlackout.h"
+#include "GameLogic/UASalvo.h"
 #include "GameLogic/UASuperReset.h"
 
 #include "GameLogic/ExperienceTracker.h"//LORENZEN
+#include "GameLogic/UACrew.h"
 
 
 // GLOBAL /////////////////////////////////////////////////////////////////////////////////////////
@@ -1427,6 +1429,10 @@ Bool ActionManager::canSnipeVehicle( const Object *obj, const Object *objectToSn
 			return FALSE;
 		}
 
+		// UA build: nor a builder or a superweapon on wheels
+		if (UACrew_on() && !UACrew_canLose(objectToSnipe))
+			return FALSE;
+
 		//Can't be a drone type.
 		if( objectToSnipe->isKindOf( KINDOF_DRONE ) )
 		{
@@ -1887,7 +1893,7 @@ Bool ActionManager::canDoSpecialPowerAtObject( const Object *obj, const Object *
 Bool ActionManager::canDoSpecialPower( const Object *obj, const SpecialPowerTemplate *spTemplate, CommandSourceType commandSource, UnsignedInt commandOptions, Bool checkSourceRequirements )
 {
 	// UA build: these powers of the Rubizh beacon need no target; they check by themselves whether they may be used
-	if (UABlackout_isPower( spTemplate ) || UASuperReset_isPower( spTemplate ))
+	if (UABlackout_isPower( spTemplate ) || UASuperReset_isPower( spTemplate ) || UASalvo_isPower( spTemplate ))
 		return obj->getSpecialPowerModule( spTemplate ) != nullptr;
 
 	if (checkSourceRequirements)

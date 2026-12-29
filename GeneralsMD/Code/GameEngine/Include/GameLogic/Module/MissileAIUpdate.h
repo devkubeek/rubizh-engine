@@ -104,6 +104,8 @@ public:
 	virtual UpdateSleepTime update() override;
 	virtual void onDelete() override;
 
+	void uaFall();						///< UA build: the jammer rifle cut its radio, it drops and goes off where it lands
+
 
 protected:
 
@@ -130,6 +132,10 @@ private:
 	Bool									m_isArmed;								///< if true, missile will explode on contact
 	Bool									m_noDamage;								///< if true, missile will not cause damage when it detonates. (Used for flares).
 	Bool									m_isJammed;								///< No target, just shooting at a scattered position
+	Bool									m_uaJammerRolled = FALSE;	///< UA build: the jammer of the victim had its one try (not saved: after a load it tries again)
+
+	Bool uaFalls() const;			///< UA build: after uaFall. The state is saved, so a loaded one falls on
+	void uaTryJammer();				///< UA build: a small drone near a machine with a jammer may veer off
 
 	void doPrelaunchState();
 	void doLaunchState();

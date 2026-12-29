@@ -50,6 +50,8 @@
 #include "GameClient/GameText.h"
 #include "GameClient/GUICallbacks.h"
 #include "GameClient/InGameUI.h"
+#include "GameClient/UABoard.h"
+#include "GameClient/UATablet.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/VictoryConditions.h"
 #include "GameNetwork/GameInfo.h"
@@ -57,6 +59,7 @@
 #if defined(SAGE_USE_GAMESPY)
 #include "GameNetwork/GameSpy/BuddyDefs.h"
 #include "GameNetwork/GameSpy/PeerDefs.h"
+#include "GameLogic/UATakeover.h"
 #endif
 
 
@@ -90,6 +93,18 @@ static Int slotNumInRow[MAX_SLOTS];
 
 static WindowLayout *theLayout = nullptr;
 static GameWindow *theWindow = nullptr;
+
+/// Rubizh: a dark colour of a player could not be read on the dark table: as much white is mixed in as it needs
+static Color uaReadable( Color c )
+{
+	UnsignedByte r, g, b, a;
+	GameGetColorComponents(c, &r, &g, &b, &a);
+	const Real light = 0.299f * r + 0.587f * g + 0.114f * b, wanted = 135.0f;
+	if (light >= wanted)
+		return c;
+	const Real white = (wanted - light) / (255.0f - light);
+	return GameMakeColor((Int)(r + (255 - r) * white), (Int)(g + (255 - g) * white), (Int)(b + (255 - b) * white), a);
+}
 static AnimateWindowManager *theAnimateWindowManager = nullptr;
 #if defined(SAGE_USE_GAMESPY)
 WindowMsgHandledType BuddyControlSystem( GameWindow *window, UnsignedInt msg,
@@ -208,6 +223,9 @@ void ShowDiplomacy( Bool immediate )
 	if (TheDisconnectMenu && TheDisconnectMenu->isScreenVisible())
 		return;
 
+	if (UABoard_show(TRUE))		// UA build: our own window of the players
+		return;
+
 	if (theWindow)
 	{
 		theWindow->winHide(FALSE);
@@ -287,6 +305,8 @@ void ShowDiplomacy( Bool immediate )
 // ------------------------------------------------------------------------------------------------
 void ResetDiplomacy()
 {
+	UABoard_reset();
+	UATablet_reset();
 	if(theLayout)
 	{
 		TheInGameUI->unregisterWindowLayout(theLayout);
@@ -305,8 +325,12 @@ void ResetDiplomacy()
 
 // ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------
+Bool UADiplomacy_isShown() { return UABoard_isShown() || UATablet_isShown() || (theWindow && !theWindow->winIsHidden()); }
+
+// ------------------------------------------------------------------------------------------------
 void HideDiplomacy( Bool immediate )
 {
+	UABoard_show(FALSE);
 	releaseWindowPointers();
 	if (theWindow)
 	{
@@ -330,7 +354,9 @@ void ToggleDiplomacy( Bool immediate )
 	// If we bring this up, let's hide the quit menu
 	HideQuitMenu();
 
-	if (theWindow)
+	if (UABoard_isShown())
+		HideDiplomacy( immediate );
+	else if (theWindow)
 	{
 		Bool show = theWindow->winIsHidden();
 		if (show)
@@ -477,7 +503,7 @@ void PopulateInGameDiplomacyPopup()
 		{
 			Bool isInGame = false;
 			// Note - for skirmish, TheNetwork == nullptr.  jba.
-			if (TheNetwork &&	TheNetwork->isPlayerConnected(slotNum)) {
+			if (TheNetwork && (TheNetwork->isPlayerConnected(slotNum) || UATakeover_hosted(ThePlayerList->getPlayerFromSlotIndex(slotNum)))) {
 				isInGame = true;
 			} else if ((TheNetwork == nullptr) && slot->isHuman()) {
 				// this is a skirmish game and it is the human player.
@@ -510,10 +536,10 @@ void PopulateInGameDiplomacyPopup()
 					buttonUnMute[rowNum]->winHide(TRUE);
 			}
 
-			Color playerColor = TheMultiplayerSettings->getColor(slot->getApparentColor())->getColor();
+			Color playerColor = uaReadable(TheMultiplayerSettings->getColor(slot->getApparentColor())->getColor());
 			Color backColor = GameMakeColor(0, 0, 0, 255);
-			Color aliveColor = GameMakeColor(0, 255, 0, 255);
-			Color deadColor = GameMakeColor(255, 0, 0, 255);
+			Color aliveColor = GameMakeColor(159, 198, 92, 255);
+			Color deadColor = GameMakeColor(240, 86, 63, 255);
 			Color observerInGameColor = GameMakeColor(255, 255, 255, 255);
 			Color goneColor = GameMakeColor(196, 0, 0, 255);
 			Color observerGoneColor = GameMakeColor(196, 196, 196, 255);

@@ -43,6 +43,7 @@
 #include "GameNetwork/GameSpy/ThreadUtils.h"
 #include "GameNetwork/GameSpy/StagingRoomGameInfo.h"
 #include "GameNetwork/LANAPI.h"						// for testing packet size
+#include "GameNetwork/UABattleFiles.h"
 #include "GameNetwork/LANAPICallbacks.h"	// for testing packet size
 #include "WWLib/strtok_r.h"
 #include "ICU/utf8.h"
@@ -249,7 +250,7 @@ void GameSlot::setState( SlotState state, UnicodeString name, UnsignedInt IP )
 		default:
 			if (const GeneralsX::AI::AIStrategyDescriptor *desc = GeneralsX::AI::findAIStrategyBySlotState(state))
 			{
-				m_name = UnicodeString(desc->displayName);
+				m_name = UnicodeString(desc->displayName());
 			}
 			else
 			{
@@ -334,6 +335,8 @@ void GameInfo::reset()
 	m_mapMask = 0;
 	m_seed = GetTickCount(); //GameClientRandomValue(0, INT_MAX - 1);
 	m_useStats = TRUE;
+	m_sight = TRUE;
+	m_battleFiles = 0;
 	m_surrendered = FALSE;
   m_oldFactionsOnly = FALSE;
 //	m_localIP = 0; // BGC - actually we don't want this to be reset since the m_localIP is
@@ -1014,10 +1017,18 @@ static AsciiString buildGameInfoAsciiString(const GameInfo& game, const AsciiStr
 	optionsString.format("M=%2.2x%s;MC=%X;MS=%d;SD=%d;C=%d;", game.getMapContentsMask(), percentEncodeMapName(newMapName).str(),
 		game.getMapCRC(), game.getMapSize(), game.getSeed(), game.getCRCInterval());
 #else
-	optionsString.format("US=%d;M=%2.2x%s;MC=%X;MS=%d;SD=%d;C=%d;SR=%u;SC=%u;O=%c;", game.getUseStats(), game.getMapContentsMask(), percentEncodeMapName(newMapName).str(),
+	optionsString.format("US=%d;M=%2.2x%s;MC=%X;MS=%d;SD=%d;C=%d;SR=%u;SC=%u;O=%c;TV=%d;", game.getUseStats(), game.getMapContentsMask(), percentEncodeMapName(newMapName).str(),
 		game.getMapCRC(), game.getMapSize(), game.getSeed(), game.getCRCInterval(), game.getSuperweaponRestriction(),
-		game.getStartingCash().countMoney(), game.oldFactionsOnly() ? 'Y' : 'N' );
+		game.getStartingCash().countMoney(), game.oldFactionsOnly() ? 'Y' : 'N', game.getSight() ? 1 : 0 );
 #endif
+
+	// UA build: only with a list of files, so that tests without one still meet older builds
+	if (const UnsignedInt files = UABattleFiles_id())
+	{
+		AsciiString said;
+		said.format("BF=%X;", files);
+		optionsString.concat(said);
+	}
 
 	//add player info for each slot
 	optionsString.concat(slotListID);
@@ -1194,6 +1205,8 @@ Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options, Int simulat
 	Bool sawCRC = FALSE;
   Bool oldFactionsOnly = FALSE;
 	Int useStats = TRUE;
+	Bool sight = FALSE;
+	UnsignedInt battleFiles = 0;
   Money startingCash = TheGlobalData->m_defaultStartingCash;
   UnsignedShort restriction = 0; // Always the default
 
@@ -1319,6 +1332,14 @@ Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options, Int simulat
       restriction = (UnsignedShort)atoi(val.str());
       sawSuperweaponRestriction = TRUE;
     }
+    else if (key.compare("TV") == 0 )		// UA build
+    {
+      sight = atoi(val.str()) != 0;
+    }
+		else if (key.compare("BF") == 0)		// UA build
+		{
+			battleFiles = strtoul(val.str(), nullptr, 16);
+		}
     else if (key.compare("SC") == 0 )
     {
       UnsignedInt startingCashAmount = strtoul( val.str(), nullptr, 10 );
@@ -1740,6 +1761,8 @@ Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options, Int simulat
 		// GeneralsX @feature Captain97r 05/12/2026 Bound replay checkpoints using the recorded clock even during a menu preview.
 		game->setCRCInterval(crc, GameInfo::retailCRCInterval * (simulationRate / BaseFps));
 		game->setUseStats(useStats);
+		game->setSight(sight);
+		game->setBattleFiles(battleFiles);
 		game->setSuperweaponRestriction(restriction);
 		game->setStartingCash(startingCash);
 		game->setOldFactionsOnly(oldFactionsOnly);

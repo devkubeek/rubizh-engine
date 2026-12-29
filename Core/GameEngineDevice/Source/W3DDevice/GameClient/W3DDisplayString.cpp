@@ -52,9 +52,11 @@
 #include "GameClient/Display.h"
 #include "GameClient/GameClient.h"
 #include "W3DDevice/GameClient/W3DDisplayString.h"
+#include "GameClient/UAMoney.h"
 #include "GameClient/HotKey.h"
 #include "GameClient/GameFont.h"
 #include "GameClient/GlobalLanguage.h"
+#include "WW3D2/dx8wrapper.h"
 
 // DEFINES ////////////////////////////////////////////////////////////////////
 
@@ -92,6 +94,8 @@ W3DDisplayString::W3DDisplayString()
 	m_clipRegion.hi.x = 0;
 	m_clipRegion.hi.y = 0;
 	m_lastResourceFrame = 0;
+	m_shownVersion = 0;
+	m_drawnAge = 0;
 	m_useHotKey = FALSE;
 	m_hotKeyPos.x = 0;
 	m_hotKeyPos.y = 0;
@@ -131,6 +135,13 @@ void W3DDisplayString::notifyTextChanged()
 		}
 	}
 
+	// UA build: each side has its own money
+	m_shown = UAMoney_shown(getText());
+	m_shownVersion = 0;
+	for (const WideChar *c = getText().str(); *c; ++c)
+		if (*c == '$')
+			m_shownVersion = UAMoney_version();
+
 	// get our new text extents
 	computeExtents();
 
@@ -166,12 +177,23 @@ void W3DDisplayString::draw( Int x, Int y, Color color, Color dropColor, Int xDr
 	if( getTextLength() == 0 )
 		return;  // nothing to draw
 
+	if( m_shownVersion != 0 && m_shownVersion != UAMoney_version() )
+		notifyTextChanged();
+
+	// UA build: the picture of the words may be empty, see UA_Drawn_Age
+	if( m_drawnAge != DX8Wrapper::UA_Drawn_Age() )
+	{
+		if( m_drawnAge != 0 )
+			notifyTextChanged();
+		m_drawnAge = DX8Wrapper::UA_Drawn_Age();
+	}
+
 	// if our font or text has changed we need to build a new sentence
 	if( m_fontChanged || m_textChanged )
 	{
 		if(m_useHotKey)
 		{
-			m_textRenderer.Build_Sentence( getText().str(), &m_hotKeyPos.x, &m_hotKeyPos.y );
+			m_textRenderer.Build_Sentence( m_shown.str(), &m_hotKeyPos.x, &m_hotKeyPos.y );
 			m_hotkey.translate(TheHotKeyManager->searchHotKey(getText()));
 			if(!m_hotkey.isEmpty())
 				m_textRendererHotKey.Build_Sentence(m_hotkey.str(), nullptr, nullptr);
@@ -180,7 +202,7 @@ void W3DDisplayString::draw( Int x, Int y, Color color, Color dropColor, Int xDr
 		}
 		else
 		{
-			m_textRenderer.Build_Sentence( getText().str(), nullptr, nullptr );
+			m_textRenderer.Build_Sentence( m_shown.str(), nullptr, nullptr );
 			m_textRendererHotKey.Reset();
 		}
 		m_fontChanged = FALSE;
@@ -271,9 +293,9 @@ Int W3DDisplayString::getWidth( Int charPos )
 
 	font = m_textRenderer.Peek_Font();
 
-	if ( font )
+	if ( font && getTextLength() > 0 )
 	{
-		const WideChar *text = m_textString.str();
+		const WideChar *text = m_shown.str();
 		WideChar ch;
 
 		while ( (ch = *text++ ) != 0 && ( charPos == -1 || count < charPos ) )
@@ -372,7 +394,7 @@ void W3DDisplayString::computeExtents()
 	else
 	{
 
-		Vector2 extents = m_textRenderer.Get_Formatted_Text_Extents(getText().str()); //Get_Text_Extents( getText().str() );
+		Vector2 extents = m_textRenderer.Get_Formatted_Text_Extents(m_shown.str()); //Get_Text_Extents( getText().str() );
 		m_size.x = extents.X;
 		m_size.y = extents.Y;
 

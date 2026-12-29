@@ -44,6 +44,7 @@
 #include "GameLogic/Module/MinefieldBehavior.h"
 #include "GameLogic/Module/AutoHealBehavior.h"
 #include "GameLogic/Weapon.h"
+#include "GameLogic/UASpecOps.h"
 
 
 // detonation never puts our health below this, since we probably auto-regen
@@ -348,6 +349,9 @@ void MinefieldBehavior::onCollide( Object *other, const Coord3D *loc, const Coor
 	Object* obj = getObject();
 	const MinefieldBehaviorModuleData* d = getMinefieldBehaviorModuleData();
 	UnsignedInt now = TheGameLogic->getFrame();
+
+	if (UASpecOps_passesMine(getObject(), other))		// UA build: sappers know their way, and their own mines wait for vehicles
+		return;
 
 	// is this guy in our immune list?
 	// NOTE NOTE NOTE, must always do this check FIRST so that 'collideTime' is updated...

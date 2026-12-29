@@ -38,6 +38,9 @@
 #include "GameLogic/GameLogic.h"
 // GeneralsX @bugfix felipebraz 20/02/2026 Include Display to get internal resolution for coordinate scaling
 #include "GameClient/Display.h"
+#include "GameClient/GameWindowManager.h"
+#include "GameClient/UAOrders.h"
+#include "GameClient/UAHud.h"
 #include "GameClient/InGameUI.h"
 // GeneralsX @bugfix BenderAI 22/02/2026 Add SDL3_image for cursor loading
 // SDL3_image now finds system libpng via pkg-config (CMAKE_PREFIX_PATH reordered in cmake/sdl3.cmake)
@@ -265,6 +268,30 @@ AnimatedCursor* SDL3Mouse::loadCursorFromFile(const char* filepath)
 						has_hotspot = true;
 					}
 
+					// Rubizh: a picture over 64 points is a double one. It is shown at half its size and lies behind the
+					// small one for screens with more points, so the edges stay sharp there.
+					if (surface->w > 64)
+					{
+						SDL_Surface *fine = SDL_ConvertSurface(surface, SDL_PIXELFORMAT_ARGB8888);
+						SDL_Surface *plain = fine ? SDL_ScaleSurface(fine, fine->w / 2, fine->h / 2, SDL_SCALEMODE_LINEAR) : nullptr;
+						if (plain && SDL_AddSurfaceAlternateImage(plain, fine))
+						{
+							if (frame_index == 0)
+							{
+								hot_spot_x /= 2;
+								hot_spot_y /= 2;
+							}
+							cursor->m_frameSurfaces[frame_index] = plain;
+							SDL_DestroySurface(surface);
+						}
+						else if (plain)
+						{
+							SDL_DestroySurface(plain);
+						}
+						if (fine)
+							SDL_DestroySurface(fine);
+					}
+
 					frame_index++;
 				}
 
@@ -448,6 +475,20 @@ void SDL3Mouse::initCursorResources(void)
 	}
 }
 
+/// UA build: the map lies under the pointer, no key and no panel
+static Bool uaOverMap(const ICoord2D &at)
+{
+	for (GameWindow *w = TheWindowManager ? TheWindowManager->getWindowUnderCursor(at.x, at.y) : nullptr; w; w = w->winGetParent())
+		if (!BitIsSet(w->winGetStatus(), WIN_STATUS_SEE_THRU))
+			return FALSE;
+	return TRUE;
+}
+
+static Bool uaPlaying()
+{
+	return TheGameLogic && TheGameLogic->isInGame() && !TheGameLogic->isGamePaused();
+}
+
 /**
  * Set mouse cursor type
  * GeneralsX @bugfix BenderAI 22/02/2026 Implement cursor animation and selection
@@ -459,6 +500,11 @@ void SDL3Mouse::setCursor(MouseCursor cursor)
 
 	if (m_LostFocus)  // GeneralsX @bugfix BenderAI 22/02/2026 Fix case: m_LostFocus not m_lostFocus
 		return;	//stop messing with mouse cursor if we don't have focus.
+
+	// UA build: a good of the shop, a card or a mark looks for its place: this click is no order for the chosen soldiers
+	m_currentCursor = cursor;
+	if (m_visible && cursor != SCROLL && uaPlaying() && UAHud_aims() && uaOverMap(m_currMouse.pos))
+		cursor = UAHud_aimRefused() ? GENERIC_INVALID : CROSS;
 
 	setCursorDirection(cursor);
 
@@ -509,14 +555,18 @@ void SDL3Mouse::setCursor(MouseCursor cursor)
 			SDL_SetCursor(SDL_GetDefaultCursor());
 		}
 	}
-
-	// save current cursor
-	m_currentCursor = cursor;
 }
 
 void SDL3Mouse::draw(void)
 {
 	setCursor(m_currentCursor);
+	// UA build: this mouse never drew any tooltip. Only the words about a thing on the map come back, the windows have hints of their own
+	if (m_visible && m_uaTooltipOfThing && TheGameLogic && TheGameLogic->isInGame())
+		drawTooltip();
+	// the shop, the cards and the marks write words of their own while they look for a place
+	if (m_visible && uaPlaying() && !UAHud_aims())
+		if (const wchar_t *word = UAOrders_word(m_currentCursor))
+			UAHud_drawCursorWord(m_currMouse.pos, word);
 }
 
 #ifndef M_PI

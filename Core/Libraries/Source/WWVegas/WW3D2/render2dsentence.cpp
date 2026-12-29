@@ -368,7 +368,21 @@ Render2DSentenceClass::Build_Textures ()
 		//
 		//	Copy the contents of the texture from the surface
 		//
-		DX8Wrapper::_Copy_DX8_Rects (curr_surface->Peek_D3D_Surface (), nullptr, 0, texture_surface->Peek_D3D_Surface (), nullptr);
+		//	UA build: a copy that fails leaves an empty picture, and the words would stay away until something writes them anew. A lost
+		//	device or a full card can do that for a moment, so try again soon, but not for ever
+		//
+		HRESULT copied = D3DERR_INVALIDCALL;
+		if (curr_surface->Peek_D3D_Surface () != nullptr && texture_surface != nullptr && texture_surface->Peek_D3D_Surface () != nullptr) {
+			copied = DX8Wrapper::_Get_D3D_Device8 ()->CopyRects (curr_surface->Peek_D3D_Surface (), nullptr, 0, texture_surface->Peek_D3D_Surface (), nullptr);
+		}
+		if (FAILED (copied)) {
+			static int s_failed = 0;
+			if (++s_failed <= 200) {
+				char why[64];
+				snprintf (why, sizeof (why), "copy %d failed, 0x%08X, %d wide", s_failed, (unsigned)copied, (int)desc.Width);
+				DX8Wrapper::UA_Drawn_Lost (why);
+			}
+		}
 		REF_PTR_RELEASE (texture_surface);
 
 		//
@@ -1094,7 +1108,7 @@ Vector2	Render2DSentenceClass::Build_Sentence_Not_Centered (const WCHAR *text, i
 					//	Should we wrap the next word?
 					//
 					if ((Cursor.X + word_width) >= WrapWidth) {
-						Cursor.X = 0;
+						Cursor.X = (float)-char_spacing;		// the space itself is drawn first: outside the line, so that the word begins at its edge
 						Cursor.Y += char_height;
 						calcHotKeyX = true;
 					}
@@ -1614,6 +1628,7 @@ FontCharsClass::Store_GDI_Char (WCHAR ch)
 	//
 	SIZE char_size = { 0 };
 	::GetTextExtentPoint32W( MemDC, &ch, 1, &char_size );
+	::GdiFlush();		// UA build: Windows may keep a drawing back, and the copy below would find nothing
 	char_size.cx += PixelOverlap + xOrigin;
 
 	//
@@ -1936,6 +1951,14 @@ FontCharsClass::Create_GDI_Font (const char *font_name)
 	OldGDIBitmap	= (HBITMAP)::SelectObject (MemDC, GDIBitmap);
 	::SetBkColor (MemDC, RGB (0, 0, 0));
 	::SetTextColor (MemDC, RGB (255, 255, 255));
+
+	// UA build: Windows gives another font without a word when it does not find this one; the log of a player shall say so
+	char face[LF_FACESIZE] = { 0 };
+	::GetTextFaceA (MemDC, LF_FACESIZE, face);
+	if (GDIFont == nullptr || GDIBitmap == nullptr || (ua_data != nullptr && _stricmp (face, font_name) != 0)) {
+		fprintf (stderr, "[FONT] asked for \"%s\" %d, got \"%s\", font %d, bitmap %d\n", font_name, PointSize, face,
+			(int)(GDIFont != nullptr), (int)(GDIBitmap != nullptr));
+	}
 
 	return GDIFont != nullptr && GDIBitmap != nullptr;
 }

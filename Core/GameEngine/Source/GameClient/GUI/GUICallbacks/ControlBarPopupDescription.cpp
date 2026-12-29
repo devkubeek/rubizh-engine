@@ -90,10 +90,24 @@
 #include "GameClient/ControlBar.h"
 #include "GameClient/DisplayStringManager.h"
 #include "GameClient/UAHud.h"
+#include "GameClient/UALang.h"
+#include "GameClient/UATip.h"
+#include "Common/SpecialPower.h"
 #include "GameLogic/GameLogic.h"
+#include "GameLogic/Module/AIUpdate.h"
+#include "GameLogic/Module/DozerAIUpdate.h"
 #include "GameLogic/Module/OverchargeBehavior.h"
 #include "GameLogic/Module/ProductionUpdate.h"
+#include "GameLogic/Module/SpecialAbilityUpdate.h"
+#include "GameLogic/Module/SpecialPowerModule.h"
 #include "GameLogic/ScriptEngine.h"
+#include "GameLogic/UAAlliance.h"
+#include "GameLogic/UALevels.h"
+#include "GameLogic/UAShop.h"
+#include "GameLogic/UASpecOps.h"
+#include "GameLogic/UACyber.h"
+#include "GameLogic/UATrade.h"
+#include "GameLogic/UAGhost.h"
 
 #include "GameNetwork/NetworkInterface.h"
 
@@ -259,6 +273,71 @@ void ControlBar::repopulateBuildTooltipLayout()
 	populateBuildTooltipLayout(commandButton);
 }
 
+// UA build: the reasons for a grey button that the original kept to itself
+static void uaMissing( const CommandButton *button, const Player *player, UnicodeString& need )
+{
+	UnicodeString line;
+	const Drawable *draw = TheInGameUI->getFirstSelectedDrawable();
+	const Object *obj = draw ? draw->getObject() : nullptr;
+	const UpgradeTemplate *upgrade = button->getUpgradeTemplate();
+	if( obj && upgrade && BitIsSet( button->getOptions(), NEED_UPGRADE ) && !(upgrade->getUpgradeType() == UPGRADE_TYPE_PLAYER ? player->hasUpgradeComplete( upgrade ) : obj->hasUpgrade( upgrade )) )
+	{
+		line.format( TheGameText->fetch( "CONTROLBAR:Requirements" ).str(), TheGameText->fetch( upgrade->getDisplayNameLabel() ).str() );
+		if( UAShop_hides( upgrade ) )
+			line.concat( UA_T(L" (\u043c\u0430\u0433\u0430\u0437\u0438\u043d)", L" (shop)") );
+	}
+	else if( button->getThingTemplate() && !UALevels_mayBuild( player, button->getThingTemplate() ) )
+		line.format( UA_T(L"\u041f\u043e\u0442\u0440\u0435\u0431\u0443\u0454: \u0440\u0456\u0432\u0435\u043d\u044c %d", L"Requires: level %d"), (Int)UALEVELS_CROWN );
+	else if( obj && button->getCommandType() == GUI_COMMAND_DOZER_CONSTRUCT && obj->getAIUpdateInterface() )
+	{
+		const DozerAIInterface *dozer = const_cast<Object *>(obj)->getAIUpdateInterface()->getDozerAIInterface();
+		if( dozer && const_cast<DozerAIInterface *>(dozer)->isTaskPending( DOZER_TASK_BUILD ) )
+			line = UA_T(L"\u0411\u0443\u0434\u0456\u0432\u0435\u043b\u044c\u043d\u0438\u043a \u0443\u0436\u0435 \u0437\u0430\u0439\u043d\u044f\u0442\u0438\u0439", L"The builder is busy");
+	}
+	if( line.isEmpty() && obj )
+	{
+		const GUICommandType kind = button->getCommandType();
+		const SpecialPowerModuleInterface *power = button->getSpecialPowerTemplate() ? obj->getSpecialPowerModule( button->getSpecialPowerTemplate() ) : nullptr;
+		if( kind != GUI_COMMAND_SELL && kind != GUI_COMMAND_SET_RALLY_POINT && kind != GUI_COMMAND_STOP && kind != GUI_COMMAND_EVACUATE && kind != GUI_COMMAND_EXIT_CONTAINER && obj->isDisabled() )
+		{
+			if( !obj->isDisabledByType( DISABLED_UNDERPOWERED ) )
+				line = UA_T(L"\u0422\u0438\u043c\u0447\u0430\u0441\u043e\u0432\u043e \u0432\u0438\u043c\u043a\u043d\u0435\u043d\u043e", L"Switched off for a while");
+			else if( !BitIsSet( button->getOptions(), IGNORES_UNDERPOWERED ) )
+				line = UA_T(L"\u041d\u0435 \u0432\u0438\u0441\u0442\u0430\u0447\u0430\u0454 \u0435\u043d\u0435\u0440\u0433\u0456\u0457: \u0437\u0431\u0443\u0434\u0443\u0439\u0442\u0435 \u0435\u043b\u0435\u043a\u0442\u0440\u043e\u0441\u0442\u0430\u043d\u0446\u0456\u044e", L"Not enough energy: build a power plant");
+		}
+		else if( power && !power->isReady() )
+		{
+			const Int left = 1 + (Int)((1.0f - power->getPercentReady()) * button->getSpecialPowerTemplate()->getReloadTime() / LOGICFRAMES_PER_SECOND);
+			line.format( UA_T(L"\u0411\u0443\u0434\u0435 \u0433\u043e\u0442\u043e\u0432\u0435 \u0447\u0435\u0440\u0435\u0437: %d:%02d", L"Ready in: %d:%02d"), left / 60, left % 60 );
+		}
+		else if( power && button->getSpecialPowerTemplate()->getSpecialPowerType() == SPECIAL_REMOTE_CHARGES && !BitIsSet( button->getOptions(), COMMAND_OPTION_NEED_OBJECT_TARGET )
+			&& const_cast<Object *>(obj)->findSpecialAbilityUpdate( SPECIAL_REMOTE_CHARGES ) && const_cast<Object *>(obj)->findSpecialAbilityUpdate( SPECIAL_REMOTE_CHARGES )->isPowerCurrentlyInUse( button ) )
+			line = UA_T(L"\u0421\u043f\u0435\u0440\u0448\u0443 \u043f\u043e\u0441\u0442\u0430\u0432 \u0437\u0430\u0440\u044f\u0434 \u0437 \u043f\u0443\u043b\u044c\u0442\u043e\u043c \u043d\u0430 \u0432\u043e\u0440\u043e\u0436\u0443 \u0442\u0435\u0445\u043d\u0456\u043a\u0443 \u0447\u0438 \u0431\u0443\u0434\u0456\u0432\u043b\u044e", L"First set a remote charge on an enemy vehicle or building");
+	}
+	if( line.isEmpty() && obj && button->getCommandType() == GUI_COMMAND_UA_MINE )
+	{
+		Int left = 0;
+		const Int ready = UASpecOps_minesReady( obj, &left );
+		if( ready == 0 )
+			line.format( UA_T(L"\u041d\u0430\u0441\u0442\u0443\u043f\u043d\u0430 \u043c\u0456\u043d\u0430 \u0447\u0435\u0440\u0435\u0437 %d \u0441", L"Next mine in %d s"), left / LOGICFRAMES_PER_SECOND + 1 );
+		else if( ready == 1 && left <= 0 )
+			line = UA_T(L"\u0411\u0456\u043b\u044c\u0448\u0435 \u043c\u0456\u043d \u043d\u0435 \u043c\u043e\u0436\u043d\u0430: 6 \u043d\u0430 \u0441\u0430\u043f\u0435\u0440\u0430", L"No more mines: 6 for each sapper");
+	}
+	else if( line.isEmpty() && obj && button->getCommandType() == GUI_COMMAND_UA_CHARGE )
+	{
+		if( const Int wait = UASpecOps_chargeWait( player ) )
+			line.format( UA_T(L"\u0411\u0443\u0434\u0435 \u0433\u043e\u0442\u043e\u0432\u0435 \u0447\u0435\u0440\u0435\u0437: %d:%02d", L"Ready in: %d:%02d"), wait / LOGICFRAMES_PER_SECOND / 60, wait / LOGICFRAMES_PER_SECOND % 60 );
+		else if( !UASpecOps_atCrossing( obj ) )
+			line = UA_T(L"\u041f\u0456\u0434\u0432\u0435\u0434\u0438 \u0441\u0430\u043f\u0435\u0440\u0430 \u0432\u043f\u0440\u0438\u0442\u0443\u043b \u0434\u043e \u0446\u0456\u043b\u043e\u0433\u043e \u043c\u043e\u0441\u0442\u0443 \u0430\u0431\u043e \u043f\u043e\u043d\u0442\u043e\u043d\u0430", L"Bring the sapper right up to a standing bridge or pontoon");
+		else if( const_cast<Player *>(player)->getMoney()->countMoney() < UASPEC_PRICE )
+			line = UA_T(L"\u041d\u0435 \u0432\u0438\u0441\u0442\u0430\u0447\u0430\u0454 \u0433\u0440\u043e\u0448\u0435\u0439: \u043f\u043e\u0442\u0440\u0456\u0431\u043d\u043e 1000 $", L"Not enough money: $1000 needed");
+	}
+	need.trim();
+	if( !need.isEmpty() && !line.isEmpty() )
+		need.concat( L"\n" );
+	need.concat( line );
+}
+
 void ControlBar::populateBuildTooltipLayout( const CommandButton *commandButton, GameWindow *tooltipWin)
 {
 	if(!m_buildToolTipLayout)
@@ -267,7 +346,8 @@ void ControlBar::populateBuildTooltipLayout( const CommandButton *commandButton,
 	}
 
 	Player *player = ThePlayerList->getLocalPlayer();
-	UnicodeString name, cost, descrip;
+	UnicodeString name, cost, descrip, uaNeed;
+	UnicodeString& why = UAHud_on() ? uaNeed : descrip;		// UA build: what is missing has its own colour, not one text with the description
 	UnicodeString requiresFormat = UnicodeString::TheEmptyString, requiresList;
 	Bool firstRequirement = true;
 	const ProductionPrerequisite *prereq;
@@ -328,7 +408,7 @@ void ControlBar::populateBuildTooltipLayout( const CommandButton *commandButton,
 
 		if( commandButton->getDescriptionLabel().isNotEmpty() )
 		{
-			descrip = TheGameText->fetch(commandButton->getDescriptionLabel());
+			descrip = UAGhost_is(commandButton->getThingTemplate()) ? UAGhost_words() : TheGameText->fetch(commandButton->getDescriptionLabel());
 
 			Drawable *draw = TheInGameUI->getFirstSelectedDrawable();
 			Object *selectedObject = draw ? draw->getObject() : nullptr;
@@ -361,20 +441,24 @@ void ControlBar::populateBuildTooltipLayout( const CommandButton *commandButton,
 					switch( makeType )
 					{
 						case CANMAKE_NO_MONEY:
-							descrip.concat( L"\n\n" );
-							descrip.concat( TheGameText->fetch( "TOOLTIP:TooltipNotEnoughMoneyToBuild" ) );
+							why.concat( L"\n\n" );
+							why.concat( TheGameText->fetch( "TOOLTIP:TooltipNotEnoughMoneyToBuild" ) );
 							break;
 						case CANMAKE_QUEUE_FULL:
-							descrip.concat( L"\n\n" );
-							descrip.concat( TheGameText->fetch( "TOOLTIP:TooltipCannotPurchaseBecauseQueueFull" ) );
+							why.concat( L"\n\n" );
+							why.concat( TheGameText->fetch( "TOOLTIP:TooltipCannotPurchaseBecauseQueueFull" ) );
 							break;
 						case CANMAKE_PARKING_PLACES_FULL:
-							descrip.concat( L"\n\n" );
-							descrip.concat( TheGameText->fetch( "TOOLTIP:TooltipCannotBuildUnitBecauseParkingFull" ) );
+							why.concat( L"\n\n" );
+							why.concat( TheGameText->fetch( "TOOLTIP:TooltipCannotBuildUnitBecauseParkingFull" ) );
 							break;
 						case CANMAKE_MAXED_OUT_FOR_PLAYER:
-							descrip.concat( L"\n\n" );
-							if ( thingTemplate->isKindOf( KINDOF_STRUCTURE ) )
+							why.concat( L"\n\n" );
+							if ( UAHud_on() && thingTemplate->isKindOf( KINDOF_COMMANDCENTER ) )
+							{
+								why.concat( UA_T(L"\u0428\u0442\u0430\u0431 \u0443\u0436\u0435 \u0454: \u0432\u0456\u043d \u043e\u0434\u0438\u043d \u043d\u0430 \u0433\u0440\u0430\u0432\u0446\u044f. \u041d\u043e\u0432\u0438\u0439 \u043c\u043e\u0436\u043d\u0430 \u0431\u0443\u0434\u0435 \u0437\u0431\u0443\u0434\u0443\u0432\u0430\u0442\u0438, \u044f\u043a\u0449\u043e \u0446\u0435\u0439 \u0437\u043d\u0438\u0449\u0430\u0442\u044c.", L"You already have a headquarters: one for each player. A new one can be built when this one is lost.") );
+							}
+							else if ( thingTemplate->isKindOf( KINDOF_STRUCTURE ) )
 							{
 								bool exists;
 								UnicodeString text = TheGameText->fetch("TOOLTIP:TooltipCannotBuildBuildingBecauseMaximumNumber", &exists);
@@ -383,16 +467,16 @@ void ControlBar::populateBuildTooltipLayout( const CommandButton *commandButton,
 									// TheSuperHackers @info The prior string does not exist in Generals.
 									text = TheGameText->fetch("TOOLTIP:TooltipCannotBuildUnitBecauseMaximumNumber");
 								}
-								descrip.concat(text);
+								why.concat(text);
 							}
 							else
 							{
-								descrip.concat( TheGameText->fetch( "TOOLTIP:TooltipCannotBuildUnitBecauseMaximumNumber" ) );
+								why.concat( UAHud_on() ? UnicodeString(UA_T(L"\u0411\u0456\u043b\u044c\u0448\u0435 \u043d\u0435 \u043c\u043e\u0436\u043d\u0430: \u0434\u043e\u0441\u044f\u0433\u043d\u0443\u0442\u043e \u043b\u0456\u043c\u0456\u0442\u0443", L"No more of these: the limit is reached")) : TheGameText->fetch( "TOOLTIP:TooltipCannotBuildUnitBecauseMaximumNumber" ) );
 							}
 							break;
 						//case CANMAKE_NO_PREREQ:
-						//	descrip.concat( L"\n\n" );
-						//	descrip.concat( TheGameText->fetch( "TOOLTIP:TooltipCannotBuildDueToPrerequisites" ) );
+						//	why.concat( L"\n\n" );
+						//	why.concat( TheGameText->fetch( "TOOLTIP:TooltipCannotBuildDueToPrerequisites" ) );
 						//	break;
 					}
 				}
@@ -406,13 +490,13 @@ void ControlBar::populateBuildTooltipLayout( const CommandButton *commandButton,
 						ProductionUpdateInterface *pui = selectedObject->getProductionUpdateInterface();
 						if( pui && pui->getProductionCount() == MAX_BUILD_QUEUE_BUTTONS )
 						{
-							descrip.concat( L"\n\n" );
-							descrip.concat( TheGameText->fetch( "TOOLTIP:TooltipCannotPurchaseBecauseQueueFull" ) );
+							why.concat( L"\n\n" );
+							why.concat( TheGameText->fetch( "TOOLTIP:TooltipCannotPurchaseBecauseQueueFull" ) );
 						}
 						else if( !TheUpgradeCenter->canAffordUpgrade( ThePlayerList->getLocalPlayer(), upgradeTemplate, FALSE ) )
 						{
-							descrip.concat( L"\n\n" );
-							descrip.concat( TheGameText->fetch( "TOOLTIP:TooltipNotEnoughMoneyToBuild" ) );
+							why.concat( L"\n\n" );
+							why.concat( TheGameText->fetch( "TOOLTIP:TooltipNotEnoughMoneyToBuild" ) );
 						}
 					}
 				}
@@ -429,7 +513,7 @@ void ControlBar::populateBuildTooltipLayout( const CommandButton *commandButton,
 			//prerequisites.
 
 			//Format the cost only when we have to pay for it.
-			costToBuild = thingTemplate->calcCostToBuild( player );
+			costToBuild = UAGhost_cost( thingTemplate, player );
 			if( costToBuild > 0 )
 			{
 				cost.format( TheGameText->fetch("TOOLTIP:Cost"), costToBuild );
@@ -455,9 +539,9 @@ void ControlBar::populateBuildTooltipLayout( const CommandButton *commandButton,
 			{
 				UnicodeString requireFormat = TheGameText->fetch("CONTROLBAR:Requirements");
 				requiresFormat.format(requireFormat.str(), requiresFormat.str());
-				if(!descrip.isEmpty())
-					descrip.concat(L"\n");
-				descrip.concat(requiresFormat);
+				if(!why.isEmpty())
+					why.concat(L"\n");
+				why.concat(requiresFormat);
 
 			}
 		}
@@ -534,10 +618,10 @@ void ControlBar::populateBuildTooltipLayout( const CommandButton *commandButton,
 
 				if( missingScience )
 				{
-					if( !descrip.isEmpty() )
-						descrip.concat(L"\n");
+					if( !why.isEmpty() )
+						why.concat(L"\n");
 					requiresFormat.format( TheGameText->fetch( "CONTROLBAR:Requirements" ).str(), TheGameText->fetch( "CONTROLBAR:GeneralsPromotion" ).str() );
-					descrip.concat( requiresFormat );
+					why.concat( requiresFormat );
 				}
 			}
 		}
@@ -580,6 +664,11 @@ void ControlBar::populateBuildTooltipLayout( const CommandButton *commandButton,
 			}
 
 		}
+		if( UAHud_on() )
+			uaMissing( commandButton, player, uaNeed );
+		UAAlliance_describe( commandButton, descrip );
+		UACyber_describe( commandButton, descrip );
+		UATrade_describe( commandButton, descrip );
 	}
 	else if(tooltipWin)
 	{
@@ -626,7 +715,7 @@ void ControlBar::populateBuildTooltipLayout( const CommandButton *commandButton,
 			cost.format(L"$ %d", (Int)(goods > 0 ? goods : costToBuild));
 		else if (costToBuild == 0)
 			cost.clear();
-		UAHud_tip(m_buildToolTipLayout->getFirstWindow(), prevWindow, name, cost, descrip);
+		UAHud_tip(m_buildToolTipLayout->getFirstWindow(), prevWindow, name, cost, descrip, uaNeed, UATip_ofButton(commandButton, player));
 		m_buildToolTipLayout->hide(FALSE);
 		return;
 	}
@@ -753,4 +842,18 @@ void ControlBar::deleteBuildTooltipLayout()
 	delete theAnimateWindowManager;
 	theAnimateWindowManager = nullptr;
 
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool ControlBar::uaHintArea( IRegion2D *area ) const
+{
+	GameWindow *win = m_buildToolTipLayout && !m_buildToolTipLayout->isHidden() ? m_buildToolTipLayout->getFirstWindow() : nullptr;
+	if (!win)
+		return FALSE;
+	Int w = 0, h = 0;
+	win->winGetScreenPosition(&area->lo.x, &area->lo.y);
+	win->winGetSize(&w, &h);
+	area->hi.x = area->lo.x + w;
+	area->hi.y = area->lo.y + h;
+	return TRUE;
 }

@@ -51,6 +51,9 @@
 #include "GameClient/DebugDisplay.h"	// for AudioDebugDisplay
 #include "GameClient/GameText.h"
 #include "GameClient/MetaEvent.h"
+#include "GameClient/UAHud.h"
+#include "GameClient/UASettings.h"
+#include "GameClient/UAUnits.h"
 
 #include "GameLogic/GameLogic.h" // for TheGameLogic->getFrame()
 
@@ -371,8 +374,8 @@ static const FieldParse TheMetaMapFieldParseTable[] =
 	{ "Modifiers",					INI::parseLookupList,						ModifierNames, offsetof( MetaMapRec, m_modState ) },
 	{ "UseableIn",					INI::parseBitString32,					TheCommandUsableInNames, offsetof( MetaMapRec, m_usableIn ) },
 	{ "Category",						INI::parseLookupList,						CategoryListName, offsetof( MetaMapRec, m_category ) },
-	{ "Description",				INI::parseAndTranslateLabel,		nullptr, offsetof( MetaMapRec, m_description ) },
-	{ "DisplayName",				INI::parseAndTranslateLabel,		nullptr, offsetof( MetaMapRec, m_displayName ) },
+	{ "Description",				UALabelText::parse,		nullptr, offsetof( MetaMapRec, m_description ) },
+	{ "DisplayName",				UALabelText::parse,		nullptr, offsetof( MetaMapRec, m_displayName ) },
 
 	{ nullptr,									nullptr,														nullptr, 0 }
 
@@ -583,7 +586,11 @@ void MetaEventTranslator::onKeyEvent(const GameMessage *msg, GameMessageDisposit
 	const Int systemKey = msg->getArgument(0)->integer;
 	const Int systemKeyState = msg->getArgument(1)->integer;
 
-	const MappableKeyType key = (MappableKeyType)systemKey;
+	// UA build: the groups of troops may have other keys than the digits
+	const Bool uaPlain = !(systemKeyState & (KEY_STATE_CONTROL | KEY_STATE_SHIFT | KEY_STATE_ALT));
+	const MappableKeyType key = (MappableKeyType)UAUnits_mapKey(uaPlain && UAHud_on() ? UASettings_mapStandIn(systemKey) : systemKey);
+	if (key == MK_NONE && systemKey != KEY_NONE)
+		return;
 
 	// for our purposes here, we don't care to distinguish between right and left keys,
 	// so just fudge a little to simplify things.
@@ -729,6 +736,55 @@ GameMessage::Type MetaMap::findGameMessageMetaType(const char* name)
 
 	DEBUG_CRASH(("MetaTypeName %s not found -- did you remember to add it to GameMessageMetaTypeNames[] ?", name));
 	return GameMessage::MSG_INVALID;
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool MetaMap::setPauseKey(const char* name)
+{
+	AsciiString full("KEY_");
+	full.concat(name);
+	for (const LookupListRec* rec = KeyNames; rec->name; rec++)
+	{
+		if (stricmp(rec->name, full.str()) == 0 && rec->value != MK_NONE)
+		{
+			getMetaMapRec(GameMessage::MSG_META_TOGGLE_PAUSE_ALT)->m_key = (MappableKeyType)rec->value;
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+//-------------------------------------------------------------------------------------------------
+AsciiString MetaMap::uaKeyName(GameMessage::Type meta) const
+{
+	AsciiString name;
+	Int stands = 0;		// the panel has the letter: the key that always works is the one to tell
+	for (const MetaMapRec *map = m_metaMaps; map && !stands; map = map->m_next)
+		for (Int i = 0; i < UAPANEL_PLACES && !stands && map->m_meta == meta && map->m_key != MK_NONE && map->m_modState == NONE; ++i)
+			if (UASettings_panelKey(i) == map->m_key)
+				stands = UASettings_standIn(map->m_key);
+	for (const LookupListRec* rec = KeyNames; stands && rec->name; rec++)
+		if (rec->value == stands)
+			return AsciiString(rec->name + strlen("KEY_"));
+	for (const MetaMapRec *map = m_metaMaps; map; map = map->m_next)
+	{
+		if (map->m_meta != meta || map->m_key == MK_NONE)
+			continue;
+		for (const LookupListRec* rec = KeyNames; rec->name; rec++)
+		{
+			if (rec->value != map->m_key)
+				continue;
+			if (map->m_modState & CTRL)
+				name.concat("Ctrl + ");
+			if (map->m_modState & ALT)
+				name.concat("Alt + ");
+			if (map->m_modState & SHIFT)
+				name.concat("Shift + ");
+			name.concat(rec->name + strlen("KEY_"));
+			return name;
+		}
+	}
+	return name;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -912,8 +968,8 @@ void MetaMap::generateMetaMap()
 			map->m_modState = CTRL;
 			map->m_usableIn = COMMANDUSABLE_GAME;
 			map->m_category = CATEGORY_SELECTION;
-			map->m_description = TheGameText->FETCH_OR_SUBSTITUTE("GUI:SelectNextIdleWorkerDescription", L"Select the next idle worker");
-			map->m_displayName = TheGameText->FETCH_OR_SUBSTITUTE("GUI:SelectNextIdleWorker", L"Next Idle Worker");
+			map->m_description.set(TheGameText->FETCH_OR_SUBSTITUTE("GUI:SelectNextIdleWorkerDescription", L"Select the next idle worker"));
+			map->m_displayName.set(TheGameText->FETCH_OR_SUBSTITUTE("GUI:SelectNextIdleWorker", L"Next Idle Worker"));
 		}
 	}
 	{

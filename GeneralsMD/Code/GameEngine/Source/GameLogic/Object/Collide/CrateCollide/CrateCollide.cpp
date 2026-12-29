@@ -43,6 +43,7 @@
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/Module/CrateCollide.h"
+#include "GameLogic/UAExp.h"
 
 
 //-------------------------------------------------------------------------------------------------
@@ -113,6 +114,7 @@ void CrateCollide::onCollide( Object *other, const Coord3D *, const Coord3D * )
 	{
 		if( executeCrateBehavior( other ) )
 		{
+			UAExp_crate( getObject(), other );
 			if( modData->m_executeFX != nullptr )
 			{
 				// Note: We pass in other here, because the crate is owned by the neutral player, and

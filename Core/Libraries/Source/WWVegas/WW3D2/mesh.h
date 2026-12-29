@@ -40,6 +40,8 @@
 #include "WWLib/bittype.h"
 #include "WW3D2/w3derr.h"
 #include "WW3D2/lightenvironment.h"	//added for 'Generals'
+#include "WWMath/matrix3d.h"
+#include <vector>
 
 class MeshBuilderClass;
 class HModelClass;
@@ -137,6 +139,9 @@ public:
 	void								Set_Lighting_Environment(LightEnvironmentClass * light_env) { if (light_env) {m_localLightEnv=*light_env;LightEnvironment = &m_localLightEnv;} else {LightEnvironment = nullptr;} }
 	LightEnvironmentClass *		Get_Lighting_Environment() { return LightEnvironment; }
 	float	Get_Alpha_Override() { return m_alphaOverride;}
+	float	UA_Fade = 1.0f;							///< UA build: this part alone is seen through; the blades of a fast rotor and its disc, see UARotors.cpp
+	static void UA_Draw_Late();			///< the blades that are seen through, held back until everything solid is drawn; call it before the sorted triangles
+	static bool UA_Whole;						///< the sun does not see through it: the blades throw a shadow at any speed
 
 	void								Set_Next_Visible_Skin(MeshClass * next_visible) { NextVisibleSkin = next_visible; }
 	MeshClass *						Peek_Next_Visible_Skin() { return NextVisibleSkin; }
@@ -177,6 +182,20 @@ protected:
 	float					m_materialPassAlphaOverride;	//added for 'Generals' to allow variable alpha on additional render passes.
 	int								BaseVertexOffset;		// offset to our first vertex in whatever vb this mesh is in.
 	MeshClass *						NextVisibleSkin;		// linked list of visible skins
+
+public:
+	/// UA build: where the bent vertices of this skin lie in the buffers of the present picture (see UASkins in dx8renderer.cpp)
+	struct UASkinPlace
+	{
+		unsigned					Picture = 0;			// 0 = nowhere
+		unsigned					Buffer = 0;
+		unsigned					Offset = 0;
+		const MeshModelClass *	Of = nullptr;
+		std::vector<Matrix3D>	Pose;					// the bones they were bent with
+	};
+	UASkinPlace						UASkin;
+
+private:
 
 	unsigned							MeshDebugId;
 	bool								IsDisabledByDebugger;

@@ -301,7 +301,7 @@ bool probeVulkanSupport(char *reasonBuffer, size_t reasonSize)
 
 	VkApplicationInfo appInfo = {};
 	appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-	appInfo.pApplicationName = "GeneralsX";
+	appInfo.pApplicationName = "RUBIZH";
 	appInfo.apiVersion = VK_API_VERSION_1_1;
 
 	VkInstanceCreateInfo ici = {};

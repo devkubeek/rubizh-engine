@@ -59,6 +59,8 @@
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/GadgetPushButton.h"
 #include "GameClient/UAHud.h"
+#include "GameClient/UAQueue.h"
+#include "GameLogic/UASpecOps.h"
 
 
 // PRIVATE DATA ///////////////////////////////////////////////////////////////////////////////////
@@ -477,6 +479,23 @@ void ControlBar::populateCommand( Object *obj )
 
 	}
 
+	// UA build: the panel has 14 places. What stands behind them gets one that nothing uses, or nobody could ever build it
+	for( i = 0; UAHud_on() && i < MAX_COMMANDS_PER_SET; i++ )
+	{
+		commandButton = m_commandWindows[ i ] ? nullptr : commandSet->getCommandButton( i );
+		if( commandButton == nullptr || BitIsSet( commandButton->getOptions(), SCRIPT_ONLY ) )
+			continue;
+		for( Int j = MAX_COMMANDS_PER_SET - 1; j >= 0; j-- )
+		{
+			if( m_commandWindows[ j ] == nullptr || commandSet->getCommandButton( j ) != nullptr || m_commandWindows[ j ]->winIsHidden() == FALSE )
+				continue;
+			m_commandWindows[ j ]->winHide( FALSE );
+			m_commandWindows[ j ]->winEnable( TRUE );
+			setControlCommand( m_commandWindows[ j ], commandButton );
+			break;
+		}
+	}
+
 	// After Every change to the m_commandWIndows, we need to show fill in the missing blanks with the images
 	// removed from multiplayer branch
 	//showCommandMarkers();
@@ -503,6 +522,7 @@ void ControlBar::populateCommand( Object *obj )
 	// at once to get it all in the correct state immediately
 	//
 	updateContextCommand();
+	uaPackCommands();
 
 }
 
@@ -625,7 +645,8 @@ void ControlBar::populateBuildQueue( Object *producer )
 			// set the images
 			m_queueData[ windowIndex ].control->winEnable( TRUE );
 			m_queueData[ windowIndex ].control->winSetStatus( WIN_STATUS_USE_OVERLAY_STATES );
-			image = UAHud_sideImage( production->getProductionObject()->getButtonImage() );
+			// UA build: an order carries the first version of a template, the map may give the picture in a later one
+			image = UAHud_sideImage( static_cast<const ThingTemplate *>( production->getProductionObject()->getFinalOverride() )->getButtonImage() );
 			GadgetButtonSetEnabledImage( m_queueData[ windowIndex ].control, image );
 
 			//No longer used.
@@ -681,11 +702,23 @@ void ControlBar::populateBuildQueue( Object *producer )
 
 	}
 
+	// UA build: orders on their way to the others stand in grey behind them
+	for( i = 0; windowIndex < MAX_BUILD_QUEUE_BUTTONS; ++i, ++windowIndex )
+	{
+		const ThingTemplate *what = UAQueue_get( producer, i );
+		if( what == nullptr )
+			break;
+		m_queueData[ windowIndex ].control->winSetStatus( WIN_STATUS_USE_OVERLAY_STATES );
+		GadgetButtonSetEnabledImage( m_queueData[ windowIndex ].control,
+			UAHud_sideImage( static_cast<const ThingTemplate *>( what->getFinalOverride() )->getButtonImage() ) );
+	}
+
 	//
-	// save the count of things being produced in the build queue, when it changes we will
+	// save what is being produced in the build queue, when it changes we will
 	// repopulate the queue to visually show the change
+	// UA build: not only the count, one may be ready while the next one comes
 	//
-	m_displayedQueueCount = pu->getProductionCount();
+	m_displayedQueueCount = UAQueue_look( producer );
 
 }
 
@@ -729,7 +762,7 @@ void ControlBar::updateContextCommand()
 	if( m_contextParent[ CP_BUILD_QUEUE ]->winIsHidden() == TRUE )
 	{
 
-		if( pu && pu->firstProduction() != nullptr )
+		if( pu && (pu->firstProduction() != nullptr || UAQueue_waiting( obj ) > 0) )
 		{
 
 			// don't show the portrait image
@@ -745,7 +778,7 @@ void ControlBar::updateContextCommand()
 	else
 	{
 
-		if( pu && pu->firstProduction() == nullptr )
+		if( pu && pu->firstProduction() == nullptr && UAQueue_waiting( obj ) == 0 )
 		{
 
 			// hide the build queue
@@ -774,7 +807,7 @@ void ControlBar::updateContextCommand()
 		{
 
 			// update the whole queue as necessary
-			if( pu->getProductionCount() != m_displayedQueueCount )
+			if( UAQueue_look( obj ) != m_displayedQueueCount )
 				populateBuildQueue( obj );
 
 			//
@@ -802,6 +835,7 @@ void ControlBar::updateContextCommand()
 	}
 
 	// evaluate each command on whether or not it should be enabled
+	Bool uaGone = FALSE;
 	for( i = 0; i < MAX_COMMANDS_PER_SET; i++ )
 	{
 		GameWindow *win;
@@ -849,6 +883,7 @@ void ControlBar::updateContextCommand()
 		{
 			case COMMAND_HIDDEN:
 				win->winHide( TRUE );
+				uaGone = TRUE;
 				break;
 			case COMMAND_RESTRICTED:
 				win->winEnable( FALSE );
@@ -902,6 +937,9 @@ void ControlBar::updateContextCommand()
 
 //	// if we have a build tooltip layout, update it with the new data.
 //	repopulateBuildTooltipLayout();
+
+	if( uaGone )
+		uaPackCommands();
 
 }
 
@@ -1121,10 +1159,24 @@ CommandAvailability ControlBar::getCommandAvailability( const CommandButton *com
 		return COMMAND_RESTRICTED;
 	}
 
-	Bool queueMaxed = pu ? ( pu->getProductionCount() == MAX_BUILD_QUEUE_BUTTONS ) : FALSE;
+	Bool queueMaxed = pu ? ( pu->getProductionCount() + UAQueue_waiting( obj ) >= MAX_BUILD_QUEUE_BUTTONS ) : FALSE;
 
 	switch( command->getCommandType() )
 	{
+		// UA build: grey while a press would do nothing, the tooltip says why (uaMissing in ControlBarPopupDescription.cpp)
+		case GUI_COMMAND_UA_MINE:
+		{
+			Int left = 0;
+			if( UASpecOps_minesReady( obj, &left ) != 1 || left <= 0 )
+				return COMMAND_RESTRICTED;
+			break;
+		}
+
+		case GUI_COMMAND_UA_CHARGE:
+			if( UASpecOps_chargeWait( player ) > 0 || player->getMoney()->countMoney() < UASPEC_PRICE || !UASpecOps_atCrossing( obj ) )
+				return COMMAND_RESTRICTED;
+			break;
+
 		case GUI_COMMAND_DOZER_CONSTRUCT:
 		{
       const ThingTemplate * whatToBuild = command->getThingTemplate();

@@ -51,6 +51,7 @@ public:
 	virtual GameMessageDisposition translateGameMessage(const GameMessage *msg) override;
 	virtual const ICoord2D* getRMBScrollAnchor(); // get m_anchor ICoord2D if we're RMB scrolling
 	Bool hasMouseMovedRecently();
+	Bool uaPull( Int gwm, const ICoord2D& mouse );	///< UA build: the pressed mouse wheel pulls the map; TRUE = it took the event
 	void setCurrentPos( const ICoord2D& pos );
 	void setScreenEdgeScrollMode(ScreenEdgeScrollMode mode);
 
@@ -73,11 +74,24 @@ private:
 		SCROLL_SCREENEDGE,
 		SCROLL_COMMAND_LMB
 	};
+	void scrollSmoothly( const Coord2D &target, Real time );	// UA build: see UACamera.h
+	void stopGliding();
+
+	void uaPullUpdate();
+	void uaCoast();
+	void uaMove( Real dx, Real dy );
+	enum { UAPULL_NO, UAPULL_PRESSED, UAPULL_MOVES };
+	Int m_uaPull;							// UA build: the map hangs at the pointer
+	Coord2D m_uaPullSpeed;		// units a second, goes on for a moment after the release
+	Coord3D m_uaGrip;					// the place on the map that stays under it
+
 	ICoord2D m_anchor;
 	ICoord2D m_originalAnchor;
 	ICoord2D m_currentPos;
 	Real m_anchorAngle;
 	Bool m_isScrolling;				// set to true if we are in the act of RMB scrolling
+	Coord2D m_scrollSpeed;			// UA build: scroll amount per second the camera has now
+	Real m_scrollStopTime;			// UA build: how softly the last kind of scrolling ends
 	Bool m_isRotating;					// set to true if we are in the act of MMB rotating
 	Bool m_isPitching;					// set to true if we are in the act of pitch rotation
 	Bool m_isPitchingToDefault; // set to true if we are in the act of default pitch rotation
