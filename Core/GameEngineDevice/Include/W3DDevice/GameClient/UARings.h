@@ -192,6 +192,7 @@ struct UAGroundMark
 	float strong;			///< 0..1
 	bool lamp = false;		///< the second look: light from under the hull, a rim that is lost towards the back
 	float fresh = 0.0f;		///< 1 at the moment it is selected, 0 a third of a second later
+	bool pit = false;		///< he stands in a dug trench: the light lies on its dark floor, small and weak, or it fills the trench like water
 	float z[POINTS];		///< the ground at the line
 
 	/// how far point i lies from the middle, along the map
@@ -222,7 +223,7 @@ inline void UARings_build( const UARingsLook &k, const std::vector<UAGroundMark>
 	{
 		const float to[3] = { k.eye[0] - m.x, k.eye[1] - m.y, k.eye[2] - m.middle };
 		const float away = std::max(1.0f, sqrtf(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]));
-		const float pull = std::min(PULL, away * 0.3f) / away, unit = pixel * scale * away;
+		const float pull = std::min(m.pit ? 1.5f : PULL, away * 0.3f) / away, unit = pixel * scale * away;
 		UARingsVertex p[ROWS][N], middle;
 		const auto put = [&]( UARingsVertex &v, float x, float y, float z, float light, float alpha )
 		{
@@ -231,19 +232,19 @@ inline void UARings_build( const UARingsLook &k, const std::vector<UAGroundMark>
 			for (int j = 0; j < 3; ++j)
 				v.colour |= (unsigned int)(std::min(1.0f, (m.lamp ? CALM[j] + 0.3f * m.fresh : COLOUR[j]) * light * k.bright) * 255.0f + 0.5f) << (16 - 8 * j);
 		};
-		put(middle, m.x, m.y, m.middle, 1.0f, m.lamp ? 0.50f * dusk : 0.10f);
+		put(middle, m.x, m.y, m.middle, 1.0f, m.lamp ? (m.pit ? 0.15f : 0.50f) * dusk : 0.10f);
 		for (int row = 0; row < ROWS; ++row)
 			for (int i = 0; i < N; ++i)
 			{
 				float dx, dy;
-				m.spot(i, row ? (m.lamp ? LAMP_ACROSS[row] * (1.0f + (row == 5 ? 0.8f * m.fresh : 0.0f)) : ACROSS[row]) * unit : 0.0f, &dx, &dy);
+				m.spot(i, row ? (m.lamp ? LAMP_ACROSS[row] * (row != 5 ? 1.0f : m.pit ? 0.3f : 1.0f + 0.8f * m.fresh) : ACROSS[row]) * unit : 0.0f, &dx, &dy);
 				const float part = row ? 1.0f : 0.72f;
 				float light = LIGHT[row], alpha = ALPHA[row];
 				if (m.lamp)
 				{
 					const float ahead = std::min(1.0f, std::max(0.0f, 0.62f + 0.62f * cosf(6.2831853f / N * i)));
 					light = 1.0f;
-					alpha = LAMP_ALPHA[row] * dusk * (1.0f + 0.9f * m.fresh);
+					alpha = LAMP_ALPHA[row] * dusk * (1.0f + 0.9f * m.fresh) * (m.pit ? 0.3f : 1.0f);
 					if (row == 2 || row == 3)
 						alpha = 0.38f + (0.60f + 0.02f * m.fresh) * ahead * ahead * (3.0f - 2.0f * ahead);
 				}

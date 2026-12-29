@@ -875,12 +875,12 @@ Real UADig_height( Real x, Real y )
 
 Bool UADig_edge( const Object *obj, Real x, Real y, UADigEdge *edge )
 {
-	const Real NEAR = 9.5f;
+	const Real CLOSE_BY = 9.5f;
 	const Dig *best = nullptr;
-	Real bestIn = -NEAR, bestOff = 0.0f, bestAlong = 0.0f;
+	Real bestIn = -CLOSE_BY, bestOff = 0.0f, bestAlong = 0.0f;
 	for (const Dig& d : s_digs)
 	{
-		if (d.state == GOING || !d.link.holds(x, y, NEAR + UADIG_LIP - UADIG_HALF))
+		if (d.state == GOING || !d.link.holds(x, y, CLOSE_BY + UADIG_LIP - UADIG_HALF))
 			continue;
 		Real along;
 		const Real off = d.link.aside(x, y, &along);

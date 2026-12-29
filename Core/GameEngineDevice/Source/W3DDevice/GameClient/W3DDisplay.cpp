@@ -142,6 +142,7 @@ static void drawFramerateBar();
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/PolygonTrigger.h"
 #include "GameLogic/TerrainLogic.h"
+#include "GameLogic/UADig.h"
 #include "W3DDevice/GameClient/W3DDebugDisplay.h"
 #include "W3DDevice/GameClient/W3DProjectedShadow.h"
 #include "W3DDevice/GameClient/W3DScreenshot.h"
@@ -2548,6 +2549,9 @@ static const std::vector<UAGroundMark>& uaGroundMarks()
 			m.length = man ? 5.2f * UAMen_size(o) : g.getMajorRadius() * 1.03f + 1.0f;
 			m.width = man ? 5.2f * UAMen_size(o) : beside * 1.03f + 1.0f;
 			m.square = man || m.length < m.width * 1.1f ? 2.0f : 4.0f;
+			m.pit = man && UADig_height(m.x, m.y) != 0.0f;
+			if (m.pit)
+				m.length = m.width = 3.6f * UAMen_size(o);
 		}
 		const PathfindLayerEnum layer = o->isKindOf(KINDOF_AIRCRAFT) ? LAYER_GROUND : o->getLayer();
 		m.middle = TheTerrainLogic->getLayerHeight(m.x, m.y, layer);
