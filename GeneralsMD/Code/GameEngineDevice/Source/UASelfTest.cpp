@@ -15,7 +15,9 @@
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
 #include "Common/RandomValue.h"
+#ifndef _WIN32
 #include <dlfcn.h>
+#endif
 #include <deque>
 #include "GameClient/UABlood.h"
 #include "GameClient/FXList.h"
@@ -176,7 +178,11 @@ void uaEarthFlies( const Coord3D &pos, Real radius, Int kind );	// W3DDisplay.cp
 static void uaFilmClock( int on, double ms )
 {
 	typedef void (*Clock)( int, double );
+#ifdef _WIN32
+	static const Clock s_clock = nullptr;		// films are made on Linux
+#else
 	static const Clock s_clock = (Clock)dlsym(RTLD_DEFAULT, "ua_film_clock");
+#endif
 	if (s_clock)
 		s_clock(on, ms);
 }
